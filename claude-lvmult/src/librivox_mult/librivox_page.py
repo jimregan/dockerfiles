@@ -13,7 +13,9 @@ from urllib.parse import unquote, urlparse
 
 from bs4 import BeautifulSoup, NavigableString, Tag
 
-READER_RE = re.compile(r"librivox\.org/reader/(\d+)")
+# reader links come as /reader/N, /N, people_public.php?peopleid=N (librivox.org/newcatalog or
+# catalog.librivox.org), sometimes with stray spaces; all carry the same reader id
+READER_RE = re.compile(r"librivox\.org/\s*(?:reader/\s*|(?:newcatalog/)?people_public\.php\?peopleid=)?(\d+)\b")
 GUTENBERG_RE = re.compile(
     r"gutenberg\.(?:org|net|ca|net\.au)/(?:etext/|ebooks/|files/|cache/epub/)?(\d+)",
     re.I,

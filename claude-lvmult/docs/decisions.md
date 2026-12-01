@@ -63,3 +63,8 @@
 - 2026-11-10 (Jim): collective pseudo-characters (Oliver d004 Q64–65, "the board") can have their own reader in a dramatic reading. Label them OTHER with that name rather than NOT_SPEECH; hand checks mark these 'potential'.
 - 2026-11-10 (Jim): voice-style tags (acted, gruff, hammy, RP, posh, accent…) are multi-label with all applicable tags expanded; proposed as custom.turns[].voice_style.
 - 2026-11-10 (Jim): in voice notes, "acted" means over-acted (plain acting is not worth noting); the tag is over-acted.
+- 2026-11-30 (Jim): reader names as spoken are kept per ASR engine (asr:<engine>=<text>) without choosing a spelling; the page name stays the speaker. Table: /out/review/task2/reader_name_variants.tsv.
+- 2026-11-30 (Jim): speaker text is unimportant as long as it maps to a LibriVox reader id; missing ids are filled by unique name match (task2_reader_ids).
+- 2026-11-30: reader ids come only from page links (/reader/N, /N, people_public.php?peopleid=N, which redirects to /reader/N); name matches are suggestions, never ids.
+- 2026-11-30 (Jim): LibriVox page cast lists are often incomplete (Alex Lane, Miss Avarice/Dora Keith, …). The spoken chapter-0 cast (cast0_gold) is the authoritative cast; the page is a prior. Ids for readers missing from the page come from Jim (reader_id_overrides.tsv).
+- 2026-11-30 (Jim): the cast's 'Narrator' is not the narration voice in framed texts (WH: Lockwood's diary, read by Jason Mills); narration is attributed per section from the audio.

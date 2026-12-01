@@ -78,3 +78,11 @@ Dramatic readers put on character voices, which matters for speaker modelling. P
 `custom.turns[].voice_style`, a list of multi-label tags with every applicable tag expanded
 (e.g. `acted, over-acted, hammy, RP, posh, English accent`). Hand notes so far:
 `/out/review/task2/voice_notes.tsv`. The tag set isn't fixed yet.
+
+## Narrators in framed texts (Jim, 2026-11-30)
+
+"Narrator" in a cast list is flexible. Wuthering Heights' cast pairs Narrator with Catherine Earnshaw
+(Amanda Friday), but most of volume 1 is Lockwood's diary, read by Lockwood's reader (Jason Mills), and
+Nelly narrates much of the rest. Narration is therefore attributed per section from the audio
+(`task2_voice.assign_narrators`), never from the cast's Narrator role alone. The chapter-0 editor uses the
+same per-section narrator for narration after the cast list.

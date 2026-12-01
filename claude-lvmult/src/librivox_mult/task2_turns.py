@@ -9,7 +9,8 @@ the end of its block (`closed: false`) runs to the end of the block.
 
 Writes `/out/task2/turns/<work>/<reading_id>.json.gz`:
 `{sections: [{section, recording_id, turns: [{sup, quote, tok_start, tok_end, start, end,
-n_words}]}]}`. `quote` is an index into the text's `quotes[]`, or null for narration;
+n_words}]}]}`. `quote` is an index into the text's `quotes[]`, or null for narration (for
+plays with `/out/task2/play/<text>.json`, an index into its `spans[]` instead);
 `tok_*` index the supervision's `alignment.word` (end exclusive).
 """
 from __future__ import annotations
@@ -82,7 +83,12 @@ def process(work: str, rid: str, sections: set[str] | None) -> Path:
         tid = sups[0]["custom"]["gutenberg"]
         if tid not in cache:
             d1 = json.load(gzip.open(OUT / "stage1" / f"{tid}.json.gz", "rt"))
-            cache[tid] = (d1["tokens"]["start"], quote_spans(d1))
+            play = OUT / "task2" / "play" / f"{tid}.json"
+            if play.exists():
+                sp = sorted((x["start"], x["end"], i) for i, x in enumerate(json.loads(play.read_text())["spans"]))
+                cache[tid] = (d1["tokens"]["start"], ([x[0] for x in sp], [x[1] for x in sp], [x[2] for x in sp]))
+            else:
+                cache[tid] = (d1["tokens"]["start"], quote_spans(d1))
         tok_start, qs = cache[tid]
         turns = [t for s in sorted(sups, key=lambda s: s["start"]) for t in turns_of(s, tok_start, qs)]
         out["sections"].append({"section": sups[0]["custom"]["section"], "recording_id": rec,
