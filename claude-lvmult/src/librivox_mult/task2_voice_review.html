@@ -1,0 +1,72 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Voice mismatch review</title>
+<style>
+:root{--bg:#fff;--fg:#1b1b1b;--mut:#666;--line:#ddd;--a:#e6f4ea;--b:#fbe3e3;--c:#fff4d6;--acc:#2456c4}
+@media (prefers-color-scheme:dark){:root{--bg:#161616;--fg:#e8e8e8;--mut:#999;--line:#333;--a:#1f3a28;--b:#4a2323;--c:#4a3e1c;--acc:#7ea2ff}}
+body{background:var(--bg);color:var(--fg);font:14px/1.4 system-ui,sans-serif;margin:0;padding:0 16px 40px}
+header{position:sticky;top:0;background:var(--bg);border-bottom:1px solid var(--line);padding:8px 0;display:flex;gap:12px;flex-wrap:wrap;align-items:center;z-index:1}
+.row{border-bottom:1px solid var(--line);padding:8px 4px;display:grid;grid-template-columns:minmax(0,2fr) minmax(0,1.3fr) minmax(0,1.3fr) 190px;gap:10px}
+.row:focus{outline:2px solid var(--acc)}
+.row.text{background:var(--a)} .row.voice{background:var(--b)} .row.other{background:var(--c)}
+.mut{color:var(--mut);font-size:12px} .sim{font-variant-numeric:tabular-nums}
+button{font:inherit;cursor:pointer} .play{padding:2px 8px}
+.st button{padding:1px 6px;margin:1px} .st button.on{outline:2px solid var(--acc)}
+input[type=text]{width:100%;box-sizing:border-box;font:inherit}
+@media (max-width:800px){.row{grid-template-columns:1fr}}
+</style>
+<header>
+  <select id="fR"><option value="">all readings</option></select>
+  <label><input type="checkbox" id="fUn"> unchecked only</label>
+  <span id="count"></span><button id="exp">Export TSV</button>
+  <span class="mut">mark: <b>text</b> = text label right (voice wrong) · <b>voice</b> = nearest voice right (text wrong) · <b>other</b> · keys space/1/2 play turn/text voice/nearest voice, t/v/o mark, j/k move</span>
+</header>
+<div id="list"></div>
+<audio id="au"></audio>
+<script>
+const rows = __DATA__;
+const KEY = "t2voice:" + location.pathname;
+let state = {}; try { state = JSON.parse(localStorage.getItem(KEY) || "{}"); } catch (e) {}
+const save = () => { try { localStorage.setItem(KEY, JSON.stringify(state)); } catch (e) {} };
+const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+const au = document.getElementById("au"), list = document.getElementById("list");
+const play = src => { if (src) { au.src = src; au.play(); } };
+for (const r of [...new Set(rows.map(r => r.reading))]) fR.insertAdjacentHTML("beforeend", `<option>${esc(r)}</option>`);
+const voice = (v, lab) => `<div><b>${lab}</b> <span class=sim>cos ${v.sim ?? "–"}</span><br>${esc(v.key)}<br>${v.ex ? `<button class=play data-src="${v.ex.src}">▶ example</button> <span class=mut>${esc(v.ex.text)}</span>` : "<span class=mut>no example</span>"}</div>`;
+function render() {
+  list.innerHTML = ""; let n = 0;
+  rows.forEach((r, i) => {
+    const s = state[r.id] || {};
+    if ((fR.value && r.reading !== fR.value) || (fUn.checked && s.st)) return; n++;
+    list.insertAdjacentHTML("beforeend", `<div class="row ${s.st || ""}" tabindex=0 data-i=${i}>
+      <div><span class=mut>${esc(r.reading)} · ${r.at} · ${r.kind}</span><br>
+        <button class=play data-src="${r.clip}">▶ turn</button> text says <b>${esc(r.role)}</b>${r.name ? " (" + esc(r.name) + ")" : ""}<br>${esc(r.text)}</div>
+      ${voice(r.own, "text's voice")}${voice(r.near, "nearest voice")}
+      <div class=st>${["text","voice","other"].map(x => `<button data-st=${x} class="${s.st === x ? "on" : ""}">${x}</button>`).join("")}
+        <input type=text placeholder=note value="${esc(s.note || "")}"></div></div>`);
+  });
+  count.textContent = `${n} shown · ${rows.filter(r => (state[r.id] || {}).st).length}/${rows.length} checked`;
+}
+function setSt(el, st) { const r = rows[el.dataset.i]; state[r.id] = {...(state[r.id] || {}), st}; save(); el.className = "row " + st;
+  el.querySelectorAll("[data-st]").forEach(b => b.classList.toggle("on", b.dataset.st === st)); }
+list.addEventListener("click", e => { const el = e.target.closest(".row"); if (!el) return;
+  if (e.target.dataset.src) play(e.target.dataset.src); if (e.target.dataset.st) setSt(el, e.target.dataset.st); });
+list.addEventListener("input", e => { const el = e.target.closest(".row"), r = rows[el.dataset.i];
+  state[r.id] = {...(state[r.id] || {}), note: e.target.value}; save(); });
+document.addEventListener("keydown", e => {
+  if (e.target.tagName === "INPUT") return;
+  const els = [...list.querySelectorAll(".row")]; const el = document.activeElement.closest ? document.activeElement.closest(".row") : null;
+  const k = el ? els.indexOf(el) : -1, go = j => els[Math.max(0, Math.min(els.length - 1, j))]?.focus();
+  if (e.key === "j") return go(k + 1); if (e.key === "k") return go(k - 1); if (!el) return;
+  const bs = el.querySelectorAll("[data-src]");
+  if (e.key === " ") { e.preventDefault(); play(bs[0]?.dataset.src); }
+  if (e.key === "1") play(bs[1]?.dataset.src); if (e.key === "2") play(bs[2]?.dataset.src);
+  if ("tvo".includes(e.key)) { setSt(el, {t: "text", v: "voice", o: "other"}[e.key]); go(k + 1); }
+});
+fR.onchange = render; fUn.onchange = render;
+exp.onclick = () => { const lines = ["id\treading\tat\tkind\ttext_role\ttext_name\tnearest_voice\tstatus\tnote"];
+  for (const r of rows) { const s = state[r.id] || {}; if (!s.st && !s.note) continue;
+    lines.push([r.id, r.reading, r.at, r.kind, r.role, r.name, r.near.key, s.st || "", s.note || ""].join("\t")); }
+  const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([lines.join("\n") + "\n"])); a.download = "voice_review_export.tsv"; a.click(); };
+render();
+</script>

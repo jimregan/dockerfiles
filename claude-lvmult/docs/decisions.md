@@ -68,3 +68,4 @@
 - 2026-11-30: reader ids come only from page links (/reader/N, /N, people_public.php?peopleid=N, which redirects to /reader/N); name matches are suggestions, never ids.
 - 2026-11-30 (Jim): LibriVox page cast lists are often incomplete (Alex Lane, Miss Avarice/Dora Keith, …). The spoken chapter-0 cast (cast0_gold) is the authoritative cast; the page is a prior. Ids for readers missing from the page come from Jim (reader_id_overrides.tsv).
 - 2026-11-30 (Jim): the cast's 'Narrator' is not the narration voice in framed texts (WH: Lockwood's diary, read by Jason Mills); narration is attributed per section from the audio.
+- 2026-12-01 (Jim): gold note tags for spoken/text differences are tag:text,spoken (pron:, norm:, err:, misread:).

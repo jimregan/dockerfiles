@@ -146,6 +146,70 @@ def overlap_text(spans: list[tuple[float, float, str]], t0: float, t1: float, wh
                     if a <= mid <= b or (b > a and (min(b, t1) - max(a, t0)) / (b - a) >= 0.5))
 
 
+def group_intro_lines(r: dict, s: dict, words: list[dict]) -> list[dict]:
+    """A "Group" chapter (no reader on the page) whose intro credits several readers, each saying
+    their own name (Dracula: "chapter five read by Elizabeth Klett, Arielle Lipshaw, Denny
+    Sayers"): the header up to "read by", then one line per name, matched greedily (1-4 words)
+    against the reading's readers."""
+    toks = [re.sub(r"[^a-z']", "", w["word"].lower()) for w in words[:150]]
+    c = next((i for i in range(len(toks) - 1) if toks[i] == "read" and toks[i + 1] == "by"), None)
+    if c is None:
+        return []
+    names = sorted({x["name"] for x in r["readers"]} | {y["name"] for cc in r.get("cast") or [] for y in cc["readers"]})
+    spans, i, skipped = [], c + 2, 0
+    while i < len(toks) and len(spans) < 12:
+        best = None
+        for n in range(1, 5):
+            if i + n > len(toks):
+                break
+            cand = " ".join(toks[i:i + n])
+            nm = max(names, key=lambda x: fuzz.ratio(x.lower(), cand))
+            sc = fuzz.ratio(nm.lower(), cand)
+            if sc >= 70 and (best is None or sc > best[2]):
+                best = (n, nm, sc)
+        if not best:
+            # an unknown name (not on the page): take up to 3 words up to the next known name as "?"
+            nxt = next((j for j in range(i + 1, min(i + 4, len(toks)))
+                        if any(fuzz.ratio(x.lower(), " ".join(toks[j:j + n])) >= 70 for x in names for n in (1, 2, 3))), None)
+            if nxt is None or skipped >= 2:
+                break
+            spans.append((i, nxt, "?"))
+            skipped += 1
+            i = nxt
+            continue
+        spans.append((i, i + best[0], best[1]))
+        i += best[0]
+        while i < len(toks) and toks[i] in ("and",):
+            i += 1
+    if len(spans) < 2:
+        return []
+    rows = [{"section": s["section"], "n": 0, "asr": " ".join(toks[:c + 2]), "start": words[0]["start"],
+             "end": words[c + 1]["end"], "text": "", "speaker": spans[0][2], "cast_match": None,
+             "whisperx": None, "vibevoice": None}]
+    rows[0]["text"] = rows[0]["asr"][:1].upper() + rows[0]["asr"][1:] + "."
+    # Jim's punctuation for the standard intro (Dracula ch. 5), applied when the words match it
+    m = re.match(r"chapter (.+?) of (.+?) this is a libr\w* ?vox recording", rows[0]["asr"])
+    if m:
+        num, title = m.group(1), m.group(2)
+        tmpl = (f"chapter {num} of {title} this is a librivox recording all librivox recordings are in the public domain "
+                f"for more information or to volunteer please visit librivox dot org")
+        said = re.sub(r"libr\w* ?vox", "librivox", rows[0]["asr"])
+        if fuzz.partial_ratio(tmpl, said) >= 90:
+            rest = said.split("librivox dot org", 1)[-1].strip()
+            rest = re.sub(r"^(.+?) by (\w+ \w+) chapter (.+?) read by$", lambda q: f"{q.group(1).title()} by {q.group(2).title()}. Chapter {q.group(3)}. Read by", rest)
+            rows[0]["text"] = (f"Chapter {num} of {title.title()}. This is a LibriVox recording. All LibriVox recordings are in the "
+                               f"public domain. For more information, or to volunteer, please visit librivox.org. {rest}")
+    for k, (a, b, nm) in enumerate(spans, 1):
+        rows.append({"section": s["section"], "n": k, "asr": " ".join(toks[a:b]), "start": words[a]["start"],
+                     "end": words[b - 1]["end"], "text": (nm if nm != "?" else " ".join(toks[a:b]).title()) + ".",
+                     "speaker": nm, "cast_match": 100,
+                     "whisperx": None, "vibevoice": None})
+    for row in rows:
+        row["clip"] = cut(s["path"], row["start"] - 0.25, row["end"] + 0.35,
+                          f"{r['reading_id']}_{s['section']}_{row['start']:.2f}_{row['end']:.2f}.mp3")
+    return rows
+
+
 def reading_lines(r: dict) -> list[dict]:
     out = []
     for s in r["sections"]:
@@ -153,7 +217,14 @@ def reading_lines(r: dict) -> list[dict]:
         if not p.exists():
             continue
         words = json.load(open(p))["words"]
-        if len(CUE.findall(" ".join(w["word"] for w in words).lower())) < MIN_HITS:
+        joined = " ".join(w["word"] for w in words).lower()
+        if not s.get("readers") and len(r.get("cast") or []) and not any("narrat" in ro.lower() for c in r["cast"] for ro in c["roles"]):
+            gi = group_intro_lines(r, s, words)
+            if gi:
+                out += gi
+                continue
+        # short casts (Just So story three: "narrated by" plus two "read by") count "narrated by" too
+        if len(CUE.findall(joined)) + len(re.findall(r"\bnarrated by\b", joined)) < MIN_HITS:
             continue
         alt = asr_spans(r, s)
         wx = alt.get("whisperx", [])
@@ -228,6 +299,31 @@ def reading_lines(r: dict) -> list[dict]:
             row["clip"] = cut(s["path"], row["start"] - 0.25, row["end"] + 0.35,
                               f"{r['reading_id']}_{s['section']}_{row['start']:.2f}_{row['end']:.2f}.mp3")
             rows.append(row)
+        # a production cast document (role -> forum name -> id), where Jim has one, fills pooled lines
+        doc = OUT / "review" / "task2" / "cast_docs" / f"{r['reading_id']}.tsv"
+        if doc.exists():
+            id2page = {y["id"]: y["name"] for c in r["cast"] for y in c["readers"] if y.get("id")}
+            entries = [ln.split("\t") for ln in doc.read_text().splitlines()[1:]]
+            for x in rows:
+                if x["cast_match"] is None:
+                    continue
+                spoken_role = re.split(r"[,.]", x["text"])[0].lower().replace("number ", "")
+                for wd, dg in (("one", "1"), ("two", "2"), ("three", "3"), ("four", "4")):
+                    spoken_role = re.sub(rf"\b{wd}\b", dg, spoken_role)
+                sc = lambda e: max(fuzz.ratio(re.sub(r"\s*\(.*?\)", "", e[0]).lower(), spoken_role),
+                                   *(fuzz.ratio(part.lower(), spoken_role) for part in e[0].split("/")),
+                                   *(fuzz.token_set_ratio(part.lower(), spoken_role) - 5 for part in e[0].split("/")))
+                ranked = sorted(entries, key=sc, reverse=True)
+                best = ranked[0]
+                margin = sc(best) - (sc(ranked[1]) if len(ranked) > 1 else 0)
+                if sc(best) >= 72:
+                    if best[2]:
+                        x["speaker"] = id2page.get(int(best[2]), best[1])
+                    # role text as the doc spells it (the part of "A/B" that was spoken)
+                    doc_role = max((re.sub(r"\s*\(.*?\)", "", part).strip() for part in best[0].split("/")),
+                                   key=lambda part: fuzz.ratio(part.lower(), spoken_role))
+                    head = re.split(r"[,.]", x["text"])[0]
+                    x["text"] = doc_role + x["text"][len(head):]
         narr = next((x["name"] for c in r["cast"] if any("narrat" in ro.lower() for ro in c["roles"]) for x in c["readers"]), None)
         coord = next((x["name"] for x in r.get("coordinators") or []), None)
         first = next((x["speaker"] for x in rows if x["cast_match"] is not None), "")
@@ -237,11 +333,62 @@ def reading_lines(r: dict) -> list[dict]:
         sec_narr = json.loads(vf.read_text()).get("narrators", {}).get(s["section"], {}).get("key") if vf.exists() else None
         id2name = {f"librivox:{x['id']}": x["name"] for x in r["readers"] if x.get("id")}
         last_cast = max((k for k, x in enumerate(rows) if x["cast_match"] is not None), default=-1)
+        # readings with several narrators (Just So: one per story) announce each section's narrator
+        # ("Narrated by Beth Thomas"); that announcement decides the narration after it
+        narrators = {y["name"] for c in r["cast"] if any("narrat" in ro.lower() for ro in c["roles"]) for y in c["readers"]}
+        announced = None
+        if len(narrators) > 1:
+            for x in rows:
+                for txt in (x["whisperx"] or "", x["asr"]):
+                    m = re.search(r"\bnarrated by\s+(.+)", txt, re.I)
+                    if m:
+                        name = " ".join(re.split(r"[.,]", m.group(1))[0].split()[:3]).lower()
+                        score = lambda n: max(fuzz.ratio(n.lower(), name),
+                                              95 if len(name) >= 3 and n.lower().startswith(name) else 0)
+                        best = max(narrators, key=score)
+                        if score(best) >= 70:
+                            announced = best
+                            x["speaker"] = best
+                            break
         for k, x in enumerate(rows):
             if x["cast_match"] is None:
+                if announced and k > last_cast:
+                    x["speaker"] = announced
+                    continue
                 x["speaker"] = (id2name.get(sec_narr) if k > last_cast and sec_narr in id2name else None) or narr or coord or first
         out += rows
     return out
+
+
+GOLD = OUT / "review" / "task2" / "cast0_gold"
+IN_PROGRESS = {"lv9632"}
+
+
+def apply_gold(rid: str, lines: list[dict]) -> bool:
+    """Mark editor lines that Jim has already done (cast0_gold/<rid>.txt): each gold line is
+    matched, in order, to the editor line it best fits, and that line shows the gold text,
+    speaker and notes, greyed out. Returns whether the reading is complete."""
+    f = GOLD / f"{rid}.txt"
+    if not f.exists():
+        return False
+    gold = [ln.split("\t") for ln in f.read_text().splitlines() if ln.strip() and not ln.startswith("#")]
+    norm = lambda t: re.sub(r"[^a-z0-9 ]", "", t.lower())
+    j = 0
+    for g in gold:
+        best, bs = None, 0
+        for k in range(j, min(j + 6, len(lines))):
+            sc = fuzz.partial_ratio(norm(g[0])[:60], norm(lines[k]["asr"])[:80]) if lines[k]["asr"] else 0
+            if sc > bs:
+                best, bs = k, sc
+        if best is not None and bs >= 60:
+            x = lines[best]
+            prev = x.get("gold_text")
+            x["gold_text"] = (prev + "\n" + g[0]) if prev else g[0]
+            x["gold_speaker"] = g[1] if len(g) > 1 else ""
+            x["gold_notes"] = "; ".join(filter(None, [x.get("gold_notes"), g[2] if len(g) > 2 else ""]))
+            x["done"] = True
+            j = best
+    return rid not in IN_PROGRESS
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -258,8 +405,9 @@ def main(argv: list[str] | None = None) -> int:
         if lines:
             ids = json.loads((OUT / "task2" / "reader_ids.json").read_text()).get(r["reading_id"], {})
             ids.update({x["name"]: x["id"] for x in r["readers"] if x.get("id")})
+            complete = apply_gold(r["reading_id"], lines)
             data[r["reading_id"]] = {"title": r["title"], "readers": sorted({x["name"] for x in r["readers"]}), "ids": ids,
-                                     "lines": lines}
+                                     "lines": lines, "complete": complete}
             print(r["reading_id"], len(lines), "lines", flush=True)
     var = ["reading_id\tsection\tstart\tpage_speaker\twav2vec2\twhisperx\tvibevoice"]
     after = lambda t: re.split(r"\b(?:read|played|voiced) by\b", t or "", maxsplit=1, flags=re.I)[-1].strip(" .,")

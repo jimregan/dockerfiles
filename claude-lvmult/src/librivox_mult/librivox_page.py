@@ -93,14 +93,21 @@ def parse_cast(desc: Tag) -> list[dict]:
         if m and not any(isinstance(p, Tag) for p in parts):
             group = raw
             continue
-        if skip_re.match(raw) or ":" not in raw:
+        if skip_re.match(raw):
+            continue
+        if ":" not in raw:
+            # readers listed one per line under a pool header ("Various other roles read by:")
+            links = [_reader(p) for p in parts if isinstance(p, Tag) and _text(p)]
+            if links and cast and cast[-1].get("pool"):
+                cast[-1]["readers"] += links
+                cast[-1]["raw"] += " | " + raw
             continue
         roles_part, reader_part = raw.split(":", 1)
         roles = [r.strip() for r in re.split(r",|/|;|\band\b", roles_part) if r.strip()]
         readers = [_reader(p) for p in parts if isinstance(p, Tag) and _text(p)]
         if not readers:
-            if not has_header:
-                continue  # headerless mode needs a link to count as a cast line
+            if not has_header and not POOL_RE.search(roles_part):
+                continue  # headerless mode needs a link to count as a cast line (pool headers excepted)
             name = reader_part.strip()
             readers = [{"name": name, "id": None}] if name else []
         entry = {"roles": roles, "readers": readers, "raw": raw}
