@@ -1,0 +1,62 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Chapter 0 lines</title>
+<style>
+:root{--bg:#fff;--fg:#1b1b1b;--mut:#666;--line:#ddd;--acc:#2456c4;--chg:#fff4d6}
+@media (prefers-color-scheme:dark){:root{--bg:#161616;--fg:#e8e8e8;--mut:#999;--line:#333;--acc:#7ea2ff;--chg:#4a3e1c}}
+body{background:var(--bg);color:var(--fg);font:14px/1.4 system-ui,sans-serif;margin:0;padding:0 16px 40px}
+header{position:sticky;top:0;background:var(--bg);border-bottom:1px solid var(--line);padding:8px 0;z-index:1}
+header p{margin:4px 0;color:var(--mut)}
+table{border-collapse:collapse;width:100%} td{border-bottom:1px solid var(--line);padding:4px;vertical-align:top}
+tr.chg{background:var(--chg)} tr.done{opacity:.55} tr.done textarea,tr.done input{border-color:transparent}
+textarea,input{font:inherit;width:100%;box-sizing:border-box;background:transparent;color:inherit;border:1px solid var(--line)}
+textarea{resize:vertical;min-height:2.2em}
+.asr{color:var(--mut);font-size:12px} .t{white-space:nowrap;color:var(--mut);font-size:12px}
+button{font:inherit;cursor:pointer}
+</style>
+<header>
+  <select id="sel"></select> <button id="exp">Export this reading</button> <span id="info" class="t"></span>
+  <p>One row per spoken line. ▶ plays it. Fix the <b>text</b> (a newline splits a line), the <b>speaker</b>, and add <b>notes</b>
+  (e.g. <code>pron:Rodion,Radion</code>). Grey text is what each ASR engine heard (names kept as heard, per engine). Greyed lines are already in your gold file; ✓ readings are complete. Edits are saved in this browser; Export gives only new lines:
+  <code>text⇥speaker⇥notes</code>.</p>
+</header>
+<table><tbody id="tb"></tbody></table>
+<datalist id="readers"></datalist>
+<audio id="au"></audio>
+<script>
+const data = __DATA__;
+const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+const KEY = "t2cast0v2";
+let edits = {}; try { edits = JSON.parse(localStorage.getItem(KEY) || "{}"); } catch (e) {}
+const save = () => { try { localStorage.setItem(KEY, JSON.stringify(edits)); } catch (e) {} };
+const ids = Object.keys(data);
+ids.sort((a, b) => (data[a].complete - data[b].complete) || a.localeCompare(b));
+sel.innerHTML = ids.map(r => `<option value="${r}">${data[r].complete ? "✓ " : ""}${r} ${esc(data[r].title)}</option>`).join("");
+try { sel.value = localStorage.getItem(KEY + ":sel") || ids[0]; } catch (e) {}
+const lk = x => `${x.section}@${x.start.toFixed(2)}`;
+function cur(r, i) { const x = data[r].lines[i], e = (edits[r] || {})[lk(x)] || {};
+  return {text: e.text ?? x.gold_text ?? x.text, speaker: e.speaker ?? x.gold_speaker ?? x.speaker, notes: e.notes ?? x.gold_notes ?? ""}; }
+function render() {
+  const r = sel.value; try { localStorage.setItem(KEY + ":sel", r); } catch (e) {}
+  readers.innerHTML = data[r].readers.map(n => `<option value="${esc(n)}">`).join("");
+  tb.innerHTML = data[r].lines.map((x, i) => { const c = cur(r, i), chg = (edits[r] || {})[lk(x)];
+    return `<tr data-i=${i} class="${chg ? "chg" : x.done ? "done" : ""}" title="${x.done ? "already in your gold file" : ""}"><td class=t><button data-src="${x.clip}">▶</button><br>${x.section} ${x.start.toFixed(1)}s</td>
+      <td style="width:45%"><textarea data-f=text>${esc(c.text)}</textarea><div class=asr>wav2vec2: ${esc(x.asr)}${x.whisperx != null ? "<br>WhisperX: " + esc(x.whisperx) : ""}${x.vibevoice != null ? "<br>VibeVoice: " + esc(x.vibevoice) : ""}</div></td>
+      <td style="width:20%"><input data-f=speaker list=readers value="${esc(c.speaker)}"><div class=asr>${data[r].ids[c.speaker] ? "librivox:" + data[r].ids[c.speaker] : "<b>no LibriVox id</b>"}</div></td>
+      <td><input data-f=notes value="${esc(c.notes)}"></td></tr>`; }).join("");
+  const nd = data[r].lines.filter(x => x.done).length;
+  info.textContent = `${data[r].complete ? "✓ complete · " : ""}${nd}/${data[r].lines.length} lines done · ${Object.keys(edits[r] || {}).length} edited here`;
+}
+tb.addEventListener("click", e => { if (e.target.dataset.src) { au.src = e.target.dataset.src; au.play(); } });
+tb.addEventListener("input", e => { const f = e.target.dataset.f; if (!f) return;
+  const r = sel.value, i = e.target.closest("tr").dataset.i, k = lk(data[r].lines[i]);
+  edits[r] = edits[r] || {}; edits[r][k] = {...(edits[r][k] || {}), [f]: e.target.value}; save();
+  e.target.closest("tr").classList.add("chg"); });
+sel.onchange = render;
+exp.onclick = () => { const r = sel.value, out = [];
+  data[r].lines.forEach((x, i) => { if (x.done && !(edits[r] || {})[lk(x)]) return; const c = cur(r, i);
+    for (const t of c.text.split("\n").map(s => s.trim()).filter(Boolean)) out.push([t, c.speaker, c.notes].filter((v, k) => k < 2 || v).join("\t")); });
+  const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([out.join("\n") + "\n"]));
+  a.download = `${r}_chapter0.txt`; a.click(); };
+render();
+</script>
