@@ -1,0 +1,100 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Quote label review</title>
+<style>
+:root{--bg:#fff;--fg:#1b1b1b;--mut:#666;--line:#ddd;--bad:#fbe3e3;--done:#e6f4ea;--pot:#fff4d6;--acc:#2456c4}
+@media (prefers-color-scheme:dark){:root{--bg:#161616;--fg:#e8e8e8;--mut:#999;--line:#333;--bad:#4a2323;--done:#1f3a28;--pot:#4a3e1c;--acc:#7ea2ff}}
+body{background:var(--bg);color:var(--fg);font:14px/1.4 system-ui,sans-serif;margin:0;padding:0 16px 40px}
+header{position:sticky;top:0;background:var(--bg);border-bottom:1px solid var(--line);padding:8px 0;display:flex;gap:12px;flex-wrap:wrap;align-items:center;z-index:1}
+table{border-collapse:collapse;width:100%}
+td{border-bottom:1px solid var(--line);padding:6px 4px;vertical-align:top}
+tr.yes{background:var(--done)} tr.no{background:var(--bad)} tr.potential{background:var(--pot)}
+.id{white-space:nowrap;color:var(--mut);font-size:12px}
+.q{font-size:15px} .ctx{color:var(--mut)}
+.lab{font-size:12px;white-space:nowrap} .dis{color:#c22;font-weight:600}
+button{font:inherit;cursor:pointer}
+.play{font-size:16px;padding:2px 8px}
+input[type=text]{width:100%;box-sizing:border-box;font:inherit}
+.st button{padding:1px 6px;margin:1px} .st button.on{outline:2px solid var(--acc)}
+kbd{border:1px solid var(--line);border-radius:3px;padding:0 3px;font-size:12px}
+</style>
+<header>
+  <label><input type="checkbox" id="fUn"> unchecked only</label>
+  <label><input type="checkbox" id="fDis"> disagreements only</label>
+  <select id="fCh"><option value="">all chapters</option></select>
+  <span id="count"></span>
+  <button id="exp">Export TSV</button>
+  <span class="ctx">labels: __PROVS__ · keys on focused row: <kbd>space</kbd> play <kbd>y</kbd> yes <kbd>n</kbd> no <kbd>p</kbd> potential <kbd>j</kbd>/<kbd>k</kbd> next/prev</span>
+</header>
+<table><tbody id="tb"></tbody></table>
+<audio id="au"></audio>
+<script>
+const rows = __DATA__;
+const KEY = "t2review:" + location.pathname;
+let state = {};
+try { state = JSON.parse(localStorage.getItem(KEY) || "{}"); } catch (e) {}
+for (const r of rows) if (!state[r.id] && r.prev) {
+  const m = r.prev.match(/^(yes|no|potential)\s*:?\s*(.*)$/);
+  state[r.id] = m ? {st: m[1], note: m[2]} : {st: "", note: r.prev};
+}
+const save = () => { try { localStorage.setItem(KEY, JSON.stringify(state)); } catch (e) {} };
+const tb = document.getElementById("tb"), au = document.getElementById("au");
+const esc = s => s.replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+const chs = [...new Set(rows.map(r => r.cid))];
+for (const c of chs) document.getElementById("fCh").insertAdjacentHTML("beforeend", `<option>${c}</option>`);
+let cur = 0;
+function render() {
+  const un = fUn.checked, dis = fDis.checked, ch = fCh.value;
+  tb.innerHTML = "";
+  let n = 0;
+  rows.forEach((r, i) => {
+    const s = state[r.id] || {};
+    if ((un && s.st) || (dis && r.agree) || (ch && r.cid !== ch)) return;
+    n++;
+    const labs = Object.entries(r.labels).map(([p, l]) => `${esc(l.role)}${l.name && l.role !== l.name ? " <span class=ctx>(" + esc(l.name) + ")</span>" : ""}`).join("<br>");
+    const plays = r.clips.map((c, k) => `<button class=play data-src="${c.src}" title="${c.rid} ${c.at}">▶${r.clips.length > 1 ? c.rid : ""}</button>`).join(" ") || "<span class=ctx>no audio</span>";
+    tb.insertAdjacentHTML("beforeend", `<tr data-i="${i}" tabindex="0" class="${s.st || ""}">
+      <td class=id>${r.cid}<br>Q${r.n}</td><td>${plays}</td>
+      <td class="lab ${r.agree ? "" : "dis"}">${labs}</td>
+      <td class=q><span class=ctx>…${esc(r.before.slice(-80))}</span><b>${esc(r.quote)}</b><span class=ctx>${esc(r.after)}…</span></td>
+      <td class=st style="min-width:180px">${["yes","no","potential"].map(x => `<button data-st="${x}" class="${s.st === x ? "on" : ""}">${x}</button>`).join("")}
+        <input type=text placeholder="correct label / note" value="${esc(s.note || "")}"></td></tr>`);
+  });
+  document.getElementById("count").textContent = `${n} shown · ${rows.filter(r => (state[r.id] || {}).st).length}/${rows.length} checked`;
+}
+function setSt(tr, st) {
+  const r = rows[tr.dataset.i]; state[r.id] = {...(state[r.id] || {}), st}; save();
+  tr.className = st; tr.querySelectorAll("[data-st]").forEach(b => b.classList.toggle("on", b.dataset.st === st));
+  document.getElementById("count").textContent = `${rows.filter(r => (state[r.id] || {}).st).length}/${rows.length} checked`;
+}
+tb.addEventListener("click", e => {
+  const tr = e.target.closest("tr"); if (!tr) return;
+  if (e.target.dataset.src) { au.src = e.target.dataset.src; au.play(); }
+  if (e.target.dataset.st) setSt(tr, e.target.dataset.st);
+});
+tb.addEventListener("input", e => {
+  const tr = e.target.closest("tr"), r = rows[tr.dataset.i];
+  state[r.id] = {...(state[r.id] || {}), note: e.target.value}; save();
+});
+document.addEventListener("keydown", e => {
+  if (e.target.tagName === "INPUT") return;
+  const trs = [...tb.querySelectorAll("tr")]; if (!trs.length) return;
+  let tr = document.activeElement.closest ? document.activeElement.closest("tr") : null;
+  let k = tr ? trs.indexOf(tr) : -1;
+  const go = j => { trs[Math.max(0, Math.min(trs.length - 1, j))].focus(); };
+  if (e.key === "j") return go(k + 1);
+  if (e.key === "k") return go(k - 1);
+  if (!tr) return;
+  if (e.key === " ") { e.preventDefault(); const b = tr.querySelector("[data-src]"); if (b) { au.src = b.dataset.src; au.play(); } }
+  if ("ynp".includes(e.key)) { setSt(tr, {y: "yes", n: "no", p: "potential"}[e.key]); go(k + 1); }
+});
+for (const id of ["fUn", "fDis", "fCh"]) document.getElementById(id).addEventListener("change", render);
+document.getElementById("exp").onclick = () => {
+  const lines = ["id\tstatus\tnote\t" + Object.keys(rows[0].labels).join("\t")];
+  for (const r of rows) { const s = state[r.id] || {}; if ((!s.st && !s.note) || (r.prev && s.st && r.prev.startsWith(s.st) && !s.note)) continue; lines.push([r.id, s.st || "", s.note || "", ...Object.values(r.labels).map(l => l.role)].join("\t")); }
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([lines.join("\n") + "\n"], {type: "text/tab-separated-values"}));
+  a.download = "review_export.tsv"; a.click();
+};
+render();
+</script>

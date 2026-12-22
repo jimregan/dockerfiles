@@ -1,0 +1,74 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>__TITLE__</title>
+<style>
+:root{--bg:#fff;--fg:#1b1b1b;--mut:#666;--line:#ddd;--on:#e6f4ea;--acc:#2456c4}
+@media (prefers-color-scheme:dark){:root{--bg:#161616;--fg:#e8e8e8;--mut:#999;--line:#333;--on:#1f3a28;--acc:#7ea2ff}}
+body{background:var(--bg);color:var(--fg);font:14px/1.4 system-ui,sans-serif;margin:0;padding:0 16px 40px}
+header{position:sticky;top:0;background:var(--bg);border-bottom:1px solid var(--line);padding:8px 0;display:flex;gap:12px;flex-wrap:wrap;align-items:center;z-index:1}
+.row{border-bottom:1px solid var(--line);padding:8px 4px;display:grid;grid-template-columns:minmax(0,1fr) 260px;gap:12px}
+.row:focus{outline:2px solid var(--acc)} .row.marked{background:var(--on)}
+.mut{color:var(--mut);font-size:12px} b.ins{color:#c22}
+button{font:inherit;cursor:pointer} .st button{padding:1px 6px;margin:1px} .st button.on{outline:2px solid var(--acc)}
+input[type=text]{width:100%;box-sizing:border-box;font:inherit}
+@media (max-width:700px){.row{grid-template-columns:1fr}}
+</style>
+<header>
+  <a href="index.html">↩ index</a> <b>__TITLE__</b>
+  <select id="fR"><option value="">all readings</option></select>
+  <label><input type="checkbox" id="fUn"> unmarked only</label>
+  <span id="count"></span><button id="exp">Export TSV</button>
+  <span class="mut">keys: space play · 1–4 mark · j/k move</span>
+</header>
+<div id="list"></div>
+<audio id="au"></audio>
+<script>
+const rows = __DATA__, MARKS = __MARKS__, KIND = "__KIND__";
+const KEY = "t2bundle:" + KIND;
+let state = {}; try { state = JSON.parse(localStorage.getItem(KEY) || "{}"); } catch (e) {}
+const save = () => { try { localStorage.setItem(KEY, JSON.stringify(state)); } catch (e) {} };
+const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+const au = document.getElementById("au"), list = document.getElementById("list");
+for (const r of [...new Set(rows.map(r => r.reading))]) fR.insertAdjacentHTML("beforeend", `<option>${esc(r)}</option>`);
+function body(r) {
+  const play = r.clip ? `<button data-src="${r.clip}">▶</button> ` : `<span class=mut>no clip</span> `;
+  if (KIND === "c0") return `<div><span class=mut>${esc(r.reading)} · section ${r.section}</span><br>${play}<b>${esc(r.roles)}</b> — page: ${esc(r.page)} <span class=mut>${esc(r.ids)}</span><br><span class=mut>heard (wav2vec2):</span> ${esc(r.snippet) || "<span class=mut>role not found in transcript</span>"}</div>`;
+  return `<div><span class=mut>${esc(r.reading)} · ${r.at} · ${r.unit} · ${r.n} words · ${esc(r.sup)}</span><br>${play}<span class=mut>spoken:</span> ${esc(r.spoken).replace(/\[([^\]]*)\]/g, "<b class=ins>$1</b>")}<br><span class=mut>text:</span> ${esc(r.text)}</div>`;
+}
+function render() {
+  list.innerHTML = ""; let n = 0;
+  rows.forEach((r, i) => {
+    const s = state[r.id] || {};
+    if ((fR.value && r.reading !== fR.value) || (fUn.checked && s.st)) return; n++;
+    list.insertAdjacentHTML("beforeend", `<div class="row ${s.st ? "marked" : ""}" tabindex=0 data-i=${i}>${body(r)}
+      <div class=st>${MARKS.map(x => `<button data-st="${x}" class="${s.st === x ? "on" : ""}">${x}</button>`).join("")}
+      <input type=text placeholder="__PH__" value="${esc(s.note || "")}"></div></div>`);
+  });
+  count.textContent = `${n} shown · ${rows.filter(r => (state[r.id] || {}).st).length}/${rows.length} marked`;
+}
+function setSt(el, st) { const r = rows[el.dataset.i]; state[r.id] = {...(state[r.id] || {}), st}; save();
+  el.classList.add("marked"); el.querySelectorAll("[data-st]").forEach(b => b.classList.toggle("on", b.dataset.st === st)); }
+const play = src => { if (src) { au.src = src; au.play(); } };
+list.addEventListener("click", e => { const el = e.target.closest(".row"); if (!el) return;
+  if (e.target.dataset.src) play(e.target.dataset.src); if (e.target.dataset.st) setSt(el, e.target.dataset.st); });
+list.addEventListener("input", e => { const el = e.target.closest(".row"), r = rows[el.dataset.i];
+  state[r.id] = {...(state[r.id] || {}), note: e.target.value}; save(); });
+document.addEventListener("keydown", e => {
+  if (e.target.tagName === "INPUT") return;
+  const els = [...list.querySelectorAll(".row")], el = document.activeElement.closest ? document.activeElement.closest(".row") : null;
+  const k = el ? els.indexOf(el) : -1, go = j => els[Math.max(0, Math.min(els.length - 1, j))]?.focus();
+  if (e.key === "j") return go(k + 1); if (e.key === "k") return go(k - 1); if (!el) return;
+  if (e.key === " ") { e.preventDefault(); play(el.querySelector("[data-src]")?.dataset.src); }
+  const m = MARKS[parseInt(e.key) - 1]; if (m) { setSt(el, m); go(k + 1); }
+});
+fR.onchange = render; fUn.onchange = render;
+exp.onclick = () => {
+  const cols = Object.keys(rows[0] || {}).filter(c => c !== "clip");
+  const lines = [[...cols, "mark", "note"].join("\t")];
+  for (const r of rows) { const s = state[r.id] || {}; if (!s.st && !s.note) continue;
+    lines.push([...cols.map(c => String(r[c] ?? "").replace(/[\t\n]/g, " ")), s.st || "", s.note || ""].join("\t")); }
+  const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([lines.join("\n") + "\n"]));
+  a.download = `${KIND}_export.tsv`; a.click();
+};
+render();
+</script>
