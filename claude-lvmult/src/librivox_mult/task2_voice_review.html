@@ -40,7 +40,8 @@ function render() {
     if ((fR.value && r.reading !== fR.value) || (fUn.checked && s.st)) return; n++;
     list.insertAdjacentHTML("beforeend", `<div class="row ${s.st || ""}" tabindex=0 data-i=${i}>
       <div><span class=mut>${esc(r.reading)} · ${r.at} · ${r.kind}</span><br>
-        <button class=play data-src="${r.clip}">▶ turn</button> text says <b>${esc(r.role)}</b>${r.name ? " (" + esc(r.name) + ")" : ""}<br>${esc(r.text)}</div>
+        <button class=play data-src="${r.clip}">▶ turn</button> text says <b>${esc(r.role)}</b>${r.name ? " (" + esc(r.name) + ")" : ""}
+        ${Object.keys(r.labels || {}).length ? `<br><span class=mut>${Object.entries(r.labels).map(([k, v]) => `${esc(k)}: <b>${esc(v)}</b>`).join(" · ")}</span>` : ""}<br>${esc(r.text)}</div>
       ${voice(r.own, "text's voice")}${voice(r.near, "nearest voice")}
       <div class=st>${["text","voice","other"].map(x => `<button data-st=${x} class="${s.st === x ? "on" : ""}">${x}</button>`).join("")}
         <input type=text placeholder=note value="${esc(s.note || "")}"></div></div>`);

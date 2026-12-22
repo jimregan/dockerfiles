@@ -69,3 +69,11 @@
 - 2026-11-30 (Jim): LibriVox page cast lists are often incomplete (Alex Lane, Miss Avarice/Dora Keith, …). The spoken chapter-0 cast (cast0_gold) is the authoritative cast; the page is a prior. Ids for readers missing from the page come from Jim (reader_id_overrides.tsv).
 - 2026-11-30 (Jim): the cast's 'Narrator' is not the narration voice in framed texts (WH: Lockwood's diary, read by Jason Mills); narration is attributed per section from the audio.
 - 2026-12-01 (Jim): gold note tags for spoken/text differences are tag:text,spoken (pron:, norm:, err:, misread:).
+- 2026-12-08: Stage 7 (stage7-0.5): an S sentence of >=5 words with a single matched word (cor <=1) is a skipped sentence; it becomes unspoken and the word moves, as an insertion, to the nearest spoken segment in time (Dracula 4 May). ~80 sentences in 29 readings; validation 0 errors.
+- 2026-12-10 (Jim): Dracula ch. 1–2: headers/footers are Elizabeth Klett; all else is mb as Jonathan Harker (narrating diarist, role = Harker, not 'Narrator'); quotes the text gives to another character (Count Dracula) keep that character with mb as reader. Representation: speaker = reader, role = character; narration role = the diarist.
+- 2026-12-10 (Jim): generic roles (the woman, the man, a voice) get a scene qualifier so different characters with the same label stay apart.
+- 2026-12-10 (Jim): homophone/spelling-only substitutions (jamb/jam) are not mismatches; compared by CMUdict pronunciation (pron.py, LEXICON for OOV e.g. leiter→lighter). cmudict added as a dependency (pyproject + docker/worker/requirements.txt).
+- 2026-12-11 (Jim): archaic compounds modernised by a closed list (modern.py: to-night→tonight, good-bye→goodbye, …); Gutenberg text untouched; supervisions get custom.text_modern; Stage 4 aligns against the modern form.
+- 2026-12-11: day-month dates ('9 May', 'May 9') get ordinal candidates in Stage 4 (ninth of / the ninth of / ninth / nine).
+- 2026-12-11 (Jim): reader's dialect substitutions (e.g. American 'wrote you' for 'wrote to you') are normalisations of class DIALECT, marked as errors.
+- 2026-12-22 (Jim): chapter review editor served (review_server.py, compose profile `review`, host 127.0.0.1:8765, reached by ssh tunnel); edits save to chapter_edits/<rid>.jsonl as made, changes logged to <rid>.history.jsonl; the editor deletes only records it loaded.
