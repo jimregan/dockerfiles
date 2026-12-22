@@ -28,10 +28,10 @@ from pathlib import Path
 OUT = Path(os.environ.get("OUT_DIR", "/out"))
 CHAPTERS = OUT / "review" / "task2" / "chapters"
 EDITS = OUT / "review" / "task2" / "chapter_edits"
-BROWSER_TYPES = {"speaker", "merge", "split", "norm", "speaker_span", "text"}
+BROWSER_TYPES = {"speaker", "merge", "split", "norm", "speaker_span", "text", "boundary"}
 RID = re.compile(r"^[A-Za-z0-9_.-]+$")
 LOCK = threading.Lock()
-MIME = {".html": "text/html; charset=utf-8", ".mp3": "audio/mpeg", ".js": "text/javascript",
+MIME = {".html": "text/html; charset=utf-8", ".mp3": "audio/mpeg", ".m4a": "audio/mp4", ".js": "text/javascript",
         ".css": "text/css", ".json": "application/json", ".wav": "audio/wav", ".ogg": "audio/ogg"}
 
 
@@ -43,7 +43,7 @@ def key(o: dict) -> tuple:
         return (t, json.dumps(o.get("segs") or [o.get("sup")], sort_keys=True))
     if t == "split":
         return (t, o["sup"], o["char"])
-    if t == "merge":
+    if t in ("merge", "boundary"):
         return (t, o["sup"])
     if t == "section_default":
         return (t, o["section"])
@@ -101,7 +101,7 @@ class Handler(BaseHTTPRequestHandler):
     server_version = "review/1"
 
     def log_message(self, fmt, *args):
-        if not self.path.endswith(".mp3"):
+        if not self.path.endswith((".mp3", ".m4a")):
             super().log_message(fmt, *args)
 
     def send(self, code: int, body: bytes, ctype: str, extra: dict | None = None):

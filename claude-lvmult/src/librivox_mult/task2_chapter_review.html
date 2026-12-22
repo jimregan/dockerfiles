@@ -19,7 +19,7 @@ main{max-width:48em;margin:12px auto}
 .dis{text-decoration:underline wavy var(--bad);text-underline-offset:3px} .insm{color:var(--bad);font-weight:700}
 .pc.playing{outline:2px solid var(--acc)}
 .pc.ed{box-shadow:inset 0 -2px 0 var(--acc)}
-.norm{border-bottom:2px dotted var(--acc)} .skip{text-decoration:line-through;opacity:.6} .sspan{outline:2px dashed var(--acc);outline-offset:1px}
+.norm{border-bottom:2px dotted var(--acc)} .cutbox{margin:6px 0;padding:4px 6px;border:1px solid var(--line)} .wd{font:inherit;padding:0 4px;margin:1px;border:1px solid var(--line);background:none;color:var(--mut);cursor:pointer} .wd.mine{color:var(--fg);border-color:var(--acc)} .skip{text-decoration:line-through;opacity:.6} .sspan{outline:2px dashed var(--acc);outline-offset:1px}
 .who{font:11px system-ui,sans-serif;color:var(--mut);margin-left:2px}
 #panel{position:fixed;bottom:0;left:0;right:0;background:var(--bg);border-top:1px solid var(--line);padding:8px 16px;font:13px system-ui,sans-serif;z-index:3;max-height:45vh;overflow:auto}
 #panel input{width:16em} #panel .wide{width:100%;box-sizing:border-box}
@@ -64,11 +64,12 @@ function guessClass(w) {
   if (/^[IVXLCDM]+$/.test(t)) return "NUM";
   return "NONE";
 }
-let E = {speaker: {}, merge: {}, split: {}, norm: [], text: {}, spans: []};
+let E = {speaker: {}, merge: {}, split: {}, norm: [], text: {}, spans: [], bound: {}};
 for (const o of D.saved || []) {
   if (o.type === "speaker") E.speaker[`${o.sup}#${o.piece}`] = {speaker: o.speaker, role: o.role || ""};
   else if (o.type === "text") E.text[`${o.sup}#${o.piece}`] = o.text;   // (checked against the piece below)
   else if (o.type === "merge") E.merge[o.sup] = {next: o.next};
+  else if (o.type === "boundary") E.bound[o.sup] = {prev: o.prev, time: o.time, word: o.word};
   else if (o.type === "split") (E.split[o.sup] = E.split[o.sup] || []).push(o.char);
   else if (o.type === "norm") E.norm.push(o.segs ? o : {...o, segs: [{sup: o.sup, start: o.start, end: o.end}]});
   else if (o.type === "speaker_span") E.spans.push(o.segs ? o : {...o, segs: [{sup: o.sup, start: o.start, end: o.end}]});
@@ -86,7 +87,7 @@ const dice = (a, b) => { const A = bigrams(a), B = bigrams(b); let n = 0, ta = 0
 // said, e.g. "Chapter one. Read by mb.") always stand
 const fits = (k, t) => { const o = PIECE[k]; return o !== undefined && (UNIT[k] !== "S" || dice(letters(o), letters(t)) >= 0.85); };
 if (!window.LIVE) try { const L = JSON.parse(localStorage.getItem(KEY) || "{}");
-  for (const k of ["speaker", "merge", "split"]) Object.assign(E[k], L[k] || {});
+  for (const k of ["speaker", "merge", "split", "bound"]) Object.assign(E[k], L[k] || {});
   for (const [k, t] of Object.entries(L.text || {})) if (fits(k, t)) E.text[k] = t;
   for (const k of ["norm", "spans"]) for (const x of L[k] || []) { const y = x.segs ? x : {...x, segs: [{sup: x.sup, start: x.start, end: x.end}]};
     if (!E[k].some(z => JSON.stringify(z.segs) === JSON.stringify(y.segs))) E[k].push(y); }
@@ -109,12 +110,26 @@ let stopAt = null, playingEl = null, VIEW = [];
 const watch = () => { if (stopAt === null) return;
   if (au.currentTime >= stopAt || au.paused) { au.pause(); stopAt = null; playingEl?.classList.remove("playing"); return; }
   requestAnimationFrame(watch); };
+// clips keep clear of neighbouring speech: start a little early but not before the previous
+// word ends, stop at the end but never into the next word (word times from wav2vec2)
+let WT = null;
+function clamp(t0, t1) {
+  const c = ch.value; WT = WT && WT.c === c ? WT : {c, w: D.chapters[c].rows.flatMap(r => r.w || []).sort((x, y) => x[1] - y[1])};
+  const prevEnd = Math.max(0, ...WT.w.filter(w => w[2] <= t0 + 0.02).map(w => w[2]));
+  const nextStart = Math.min(Infinity, ...WT.w.filter(w => w[1] >= t1 - 0.02).map(w => w[1]));
+  return [Math.max(t0 - 0.12, prevEnd), Math.min(t1 + 0.05, nextStart - 0.04)];
+}
 function play(src, t0, t1, el) {
+  [t0, t1] = clamp(t0, t1);
   if (!au.src.endsWith(src)) au.src = src;
   const go = () => { au.currentTime = Math.max(0, t0); stopAt = t1; au.play().then(() => requestAnimationFrame(watch)); };
   au.readyState >= 1 ? go() : au.addEventListener("loadedmetadata", go, {once: true});
   playingEl?.classList.remove("playing"); playingEl = el; el?.classList.add("playing");
 }
+// moved boundaries: E.bound[id] = {prev, time}: row id starts, and row prev ends, at time
+const NEXT = {}; for (const c of D.chapters) c.rows.forEach((r, i) => { if (i + 1 < c.rows.length) NEXT[r.id] = c.rows[i + 1].id; });
+const rt0 = r => E.bound[r.id]?.time ?? r.t0;
+const rt1 = r => { const b = Object.entries(E.bound).find(([, x]) => x.prev === r.id); return b ? b[1].time : r.t1; };
 // view rows: supervisions joined by ⤓ are shown (and edited) as one row
 function buildView(c) {
   const out = []; let i = 0;
@@ -125,7 +140,7 @@ function buildView(c) {
     grp.forEach((r, gi) => { r.pieces.forEach((p, pi) => pieces.push({...p, sup: r.id, pi, g0: base + (p.c0 - r.pieces[0].c0)}));
       base += r.pieces.map(p => p.txt).join("").length + (gi < grp.length - 1 ? 1 : 0); });
     const mm = []; grp.forEach(r => (r.mm || []).forEach(m => mm.push({sup: r.id, c0: m[0], c1: m[1], kind: m[2], heard: m[3]})));
-    out.push({ids: grp.map(r => r.id), rows: grp, mm, t0: Math.min(...grp.map(r => r.t0)), t1: Math.max(...grp.map(r => r.t1)),
+    out.push({ids: grp.map(r => r.id), rows: grp, mm, t0: Math.min(...grp.map(rt0)), t1: Math.max(...grp.map(rt1)),
       unit: grp[0].unit, conf: Math.min(...grp.map(r => r.conf ?? 1)), asr: grp[0].asr && grp.length > 1 ?
         Object.fromEntries(Object.keys(grp[0].asr).map(k => [k, grp.map(r => (r.asr || {})[k] || "").join(" ")])) : grp[0].asr, pieces});
     i += grp.length;
@@ -183,7 +198,7 @@ function render() {
   }).join("");
   count();
 }
-function count() { cnt.textContent = `${E.norm.length} normalisations · ${E.spans.length} sub-spans · ${Object.keys(E.text).length} texts · ${Object.keys(E.speaker).length} speakers · ${Object.keys(E.merge).length} joins`; }
+function count() { cnt.textContent = `${E.norm.length} normalisations · ${E.spans.length} sub-spans · ${Object.keys(E.text).length} texts · ${Object.keys(E.speaker).length} speakers · ${Object.keys(E.merge).length} joins · ${Object.keys(E.bound).length} moved cuts`; }
 text.addEventListener("click", e => {
   const c = D.chapters[ch.value], rowEl = e.target.closest(".row"); if (!rowEl) return;
   const v = VIEW[rowEl.dataset.v], act = e.target.dataset.a;
@@ -192,7 +207,7 @@ text.addEventListener("click", e => {
     E.merge[last] = {next: nxt.ids[0]}; save(); return render(); }
   if (act === "unmerge") { for (const i of v.ids) delete E.merge[i]; save(); return render(); }
   const pc = e.target.closest(".pc"); if (!pc || !window.getSelection().isCollapsed) return;
-  const p = v.pieces[pc.dataset.k]; play(c.audio, p.t0, v.t1, pc); /* from this piece to the end of the row */ openPanel(+rowEl.dataset.v, +pc.dataset.k);
+  const p = v.pieces[pc.dataset.k]; play(c.audio, Math.max(p.t0, v.t0), v.t1, pc); /* from this piece to the end of the row */ openPanel(+rowEl.dataset.v, +pc.dataset.k);
 });
 let lastSel = "";
 text.addEventListener("mouseup", e => { const t = window.getSelection().toString(); const pc = e.target.closest(".pc"), rowEl = e.target.closest(".row");
@@ -267,6 +282,42 @@ function viewToSegs(v, a, b) {   // a, b index fullText(v); s0 = each piece's st
     else segs.push(edited ? {sup: p.sup, piece: p.pi, start: s0, end: s1, basis: "edited_text"} : {sup: p.sup, start: s0, end: s1}); }
   return segs;
 }
+// moving a cut: the wav2vec2 words of this row and its neighbour, split where the cut is now;
+// clicking a word makes it the first (or last) word of this row
+function nbr(cur, dir) {
+  const C = D.chapters[ch.value], i = C.rows.findIndex(r => r.id === cur.id);
+  const xs = dir < 0 ? C.rows.slice(0, i).reverse() : C.rows.slice(i + 1);
+  return xs.find(r => (r.w || []).length);
+}
+const ALLW = {};
+function cutWords(a, b) {   // a before b: the words now in either (by time, after moved cuts), and the index of b's first word
+  const c = ch.value;
+  ALLW[c] = ALLW[c] || D.chapters[c].rows.flatMap(r => r.w || []).sort((x, y) => x[1] - y[1]);
+  const lo = rt0(a), hi = rt1(b), W = ALLW[c].filter(w => w[1] >= lo - 1e-3 && w[2] <= hi + 1e-3), t = rt0(b);
+  const at = W.findIndex(w => w[1] >= t);
+  return {W, at: at < 0 ? W.length : at};
+}
+function cutLines(a, b, who, side) {
+  const {W, at} = cutWords(a, b), N = 10;
+  const chip = (i, mine) => `<button class="wd ${mine ? "mine" : ""}" data-${side}=${i} title="${(W[i][1]).toFixed(2)}s">${esc(W[i][0])}</button>`;
+  const A = [], B = [];
+  for (let i = Math.max(0, at - N); i < Math.min(W.length, at + N); i++) (i < at ? A : B).push(chip(i, (side === "s") === (i >= at)));
+  const lab = r => `<span class=mut>${esc(r.id.split("/").slice(2).join("/"))}</span>`;
+  return `<div class=cutbox><div>${who}</div><div>${lab(a)} … ${A.join(" ")}</div><div>${lab(b)} ${B.join(" ")} …</div></div>`;
+}
+function boundHtml(v) {
+  const cur = v.rows[0], last = v.rows[v.rows.length - 1], prev = nbr(cur, -1), next = nbr(last, 1);
+  if (!(cur.w || []).length) return "";
+  let h = "";
+  if (prev) h += cutLines(prev, cur, `<b>Start of this row</b>: click the word it should <b>start</b> with${E.bound[cur.id] ? ` <button data-bres="${esc(cur.id)}">undo</button>` : ""}`, "s");
+  if (next) h += cutLines(last, next, `<b>End of this row</b>: click the word it should <b>end</b> with${E.bound[next.id] ? ` <button data-bres="${esc(next.id)}">undo</button>` : ""}`, "e");
+  return h;
+}
+function setCut(a, b, i) {   // b starts with word i of cutWords(a, b)
+  const {W} = cutWords(a, b);
+  if (i <= 0 || i >= W.length) return;
+  E.bound[b.id] = {prev: a.id, time: +((W[i - 1][2] + W[i][1]) / 2).toFixed(3), word: W[i][0]};
+}
 function openPanel(vi, k) {
   const v = VIEW[vi], p = v.pieces[k], id = pkey(p), e = E.speaker[id] || {};
   const sel = lastSel; lastSel = "";
@@ -283,7 +334,11 @@ function openPanel(vi, k) {
     <div>normalise: written <input id=nw value="${esc(sel)}" placeholder="e.g. 8:35 P. M."> said as <input id=ns placeholder="e.g. eight thirty five pm"> <label title="the reader skipped these words"><input type=checkbox id=nskip> not read</label>
     class <select id=nc>${NSW.map(([c, d]) => `<option value=${c}>${c} — ${d}</option>`).join("")}</select> <button id=nok>add</button></div>
     <div>part with its own speaker: <input id=pw value="${esc(sel)}" placeholder="words in this row"> speaker <input id=pss list=readers>
-    role <input id=psr list=roles> <button id=pok>add</button></div><div id=lst></div><div id=perr style="color:var(--bad)"></div>`;
+    role <input id=psr list=roles> <button id=pok>add</button></div>${boundHtml(v)}<div id=lst></div><div id=perr style="color:var(--bad)"></div>`;
+  { const cur = v.rows[0], last = v.rows[v.rows.length - 1], prev = nbr(cur, -1), next = nbr(last, 1);
+    panel.querySelectorAll("[data-s]").forEach(b => b.onclick = () => { setCut(prev, cur, +b.dataset.s); save(); render(); openPanel(vi, k); });
+    panel.querySelectorAll("[data-e]").forEach(b => b.onclick = () => { setCut(last, next, +b.dataset.e + 1); save(); render(); openPanel(vi, k); });
+    panel.querySelectorAll("[data-bres]").forEach(b => b.onclick = () => { delete E.bound[b.dataset.bres]; save(); render(); openPanel(vi, k); }); }
   const nw = document.getElementById("nw"), nc = document.getElementById("nc");
   const setGuess = () => { if (nw.value) nc.value = guessClass(nw.value); }; setGuess(); nw.oninput = setGuess;
   const upd = () => { const sp = document.getElementById("sp").value.trim(), ro = document.getElementById("ro").value.trim();
@@ -332,6 +387,7 @@ function collect() {
   const out = [];
   for (const [k, v] of Object.entries(E.speaker)) { const [sup, piece] = k.split("#"); out.push({type: "speaker", sup, piece: +piece, ...v}); }
   for (const [sup, v] of Object.entries(E.merge)) out.push({type: "merge", sup, next: v.next});
+  for (const [sup, v] of Object.entries(E.bound)) out.push({type: "boundary", sup, prev: v.prev, time: v.time, word: v.word});
   for (const [sup, v] of Object.entries(E.split)) for (const c_ of v) out.push({type: "split", sup, char: c_});
   // one entry per stretch: a re-added duplicate (same segments) replaces the earlier one
   const uniq = xs => [...new Map(xs.map(x => [JSON.stringify(x.segs), x])).values()];
@@ -342,7 +398,7 @@ function collect() {
 }
 const sortedJSON = x => JSON.stringify(x, (k, v) => v && typeof v === "object" && !Array.isArray(v) ? Object.fromEntries(Object.entries(v).sort()) : v);
 const ekey = o => ["speaker", "text"].includes(o.type) ? `${o.type}|${o.sup}|${o.piece ?? 0}` : ["norm", "speaker_span"].includes(o.type) ?
-  `${o.type}|${sortedJSON(o.segs)}` : o.type === "split" ? `split|${o.sup}|${o.char}` : o.type === "merge" ? `merge|${o.sup}` : `${o.type}|${sortedJSON(o)}`;
+  `${o.type}|${sortedJSON(o.segs)}` : o.type === "split" ? `split|${o.sup}|${o.char}` : o.type === "merge" ? `merge|${o.sup}` : o.type === "boundary" ? `boundary|${o.sup}` : `${o.type}|${sortedJSON(o)}`;
 // served: every change is saved on the server (removals only of records this page loaded)
 // what this page actually loaded (a saved record it couldn't place is never removed by it)
 let LOADED = window.LIVE ? new Map(collect().map(o => [ekey(o), o])) : null, pushT = null;

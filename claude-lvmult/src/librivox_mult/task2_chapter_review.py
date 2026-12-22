@@ -3,7 +3,7 @@ sentence splits and normalisations.
 
 `uv run python -m librivox_mult.task2_chapter_review --reading lv4091 [--bitrate 48k]`
 
-For one reading, writes `/out/review/task2/chapters/<rid>/` (index.html plus `audio/<section>.mp3`,
+For one reading, writes `/out/review/task2/chapters/<rid>/` (index.html plus `audio/<section>.m4a`,
 mono re-encodes) and `/out/review/chapters_<rid>.tar.gz`, to download and open locally.
 
 Each chapter covers its whole audio file: every supervision (S sentences, H/F headers and
@@ -140,10 +140,12 @@ def main(argv: list[str] | None = None) -> int:
     chapters = []
     for sec in turns["sections"]:
         section = sec["section"]
-        mp3 = dst / "audio" / f"{section}.mp3"
-        if not mp3.exists():
-            subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-y", "-i", paths[section], "-ac", "1", "-b:a", a.bitrate,
-                            str(mp3)], check=True)
+        # AAC in MP4: browsers seek it exactly (MP3 seeking is approximate and drifts in long files)
+        m4a = dst / "audio" / f"{section}.m4a"
+        if not m4a.exists():
+            subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-y", "-i", paths[section], "-ac", "1", "-c:a", "aac",
+                            "-b:a", a.bitrate, "-movflags", "+faststart", str(m4a)], check=True)
+            (dst / "audio" / f"{section}.mp3").unlink(missing_ok=True)
         tid = sec["text"]
         if tid not in stage1:
             d1 = json.load(gzip.open(OUT / "stage1" / f"{tid}.json.gz", "rt"))
@@ -197,6 +199,9 @@ def main(argv: list[str] | None = None) -> int:
         by_sup = collections.defaultdict(list)
         for ti, t in enumerate(sec["turns"]):
             by_sup[t["sup"]].append((ti, t))
+        def words_of(s: dict) -> list:
+            return [[w["symbol"], round(w["start"], 2), round(w["start"] + w["duration"], 2)] for w in s["alignment"]["word"]]
+
         order = sorted((s for s in sups.values() if s["recording_id"] == sec["recording_id"]), key=lambda s: s["start"])
         rows = []
         for s in order:
@@ -207,7 +212,8 @@ def main(argv: list[str] | None = None) -> int:
                              "asr": asr_of(s["start"], s["start"] + s["duration"], s["custom"].get("verbatim", "")),
                              "pieces": [{"c0": 0, "c1": len(s["text"]), "txt": s["text"] or "(unreferenced speech)",
                                          "t0": s["start"], "t1": s["start"] + s["duration"],
-                                         "key": sec_narr, "near": "", "agree": None, "role": "", "name": ""}]})
+                                         "key": sec_narr, "near": "", "agree": None, "role": "", "name": ""}],
+                             "w": words_of(s)})
                 continue
             ps = []
             for p in pieces_of(s, tl, spans, T):
@@ -230,7 +236,8 @@ def main(argv: list[str] | None = None) -> int:
             rows.append({"id": s["id"], "t0": s["start"], "t1": s["start"] + s["duration"], "unit": s["custom"]["unit"],
                          "conf": s["custom"].get("confidence"),
                          "asr": asr_of(s["start"], s["start"] + s["duration"], s["custom"].get("verbatim", "")),
-                         "mm": mismatches(s), "pieces": ps})
+                         "mm": mismatches(s), "pieces": ps,
+                         "w": words_of(s)})
         # cover the whole audio file: unaligned stretches (>= GAP s) become their own rows
         rows.sort(key=lambda x: x["t0"])
         dur = next((x["duration"] for x in r["sections"] if x["section"] == section), rows[-1]["t1"] if rows else 0)
@@ -247,7 +254,7 @@ def main(argv: list[str] | None = None) -> int:
             if x["unit"] == "gap" and alt:
                 x["asr"] = asr_of(x["t0"], x["t1"], "")
         chapters.append({"section": section, "title": next((x["title"] for x in r["sections"] if x["section"] == section), ""),
-                         "audio": f"audio/{section}.mp3", "rows": rows})
+                         "audio": f"audio/{section}.m4a", "rows": rows})
         print(rid, section, len(rows), "rows", flush=True)
     keys = [k for k, _ in used_keys.most_common() if k]
     legend = {k: label(k, names) for k in set(keys) | {x["nearest"] for x in voice["turns"] if x.get("nearest")}}
