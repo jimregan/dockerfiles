@@ -1,0 +1,375 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Chapter review</title>
+<style>
+:root{--bg:#fff;--fg:#1b1b1b;--mut:#666;--line:#ddd;--acc:#2456c4;--bad:#d11;--ed:#fff4d6}
+@media (prefers-color-scheme:dark){:root{--bg:#161616;--fg:#e8e8e8;--mut:#999;--line:#333;--acc:#7ea2ff;--bad:#ff5a5a;--ed:#4a3e1c}}
+body{background:var(--bg);color:var(--fg);font:16px/1.75 Georgia,serif;margin:0;padding:0 16px 200px}
+header{position:sticky;top:0;background:var(--bg);border-bottom:1px solid var(--line);padding:8px 0;font:14px system-ui,sans-serif;z-index:2}
+header select,button,input{font:inherit}
+#legend{display:flex;flex-wrap:wrap;gap:2px 12px;margin-top:6px;max-height:6em;overflow:auto;font-size:13px}
+#legend span{white-space:nowrap;cursor:pointer} #legend i{display:inline-block;width:.9em;height:.9em;border-radius:2px;vertical-align:-1px;margin-right:4px}
+#legend span.off{opacity:.3}
+main{max-width:48em;margin:12px auto}
+.row{margin:0 0 .5em;padding:2px 4px;border-radius:4px}
+.row.edited{background:var(--ed)} .row.gap{color:var(--mut);font-style:italic;border-left:3px solid var(--bad)} .row.low{border-left:3px solid var(--bad)} .badge{font:11px system-ui,sans-serif;color:var(--bad);margin-left:4px} .unit{font:11px system-ui,sans-serif;color:var(--mut);margin-right:4px} .asr{font:12px/1.4 system-ui,sans-serif;color:var(--mut);margin:2px 0 0 1.2em} .asr b{font-weight:600}
+.ctl{font:11px system-ui,sans-serif;color:var(--mut);margin-right:6px;cursor:pointer;user-select:none}
+.ctl:hover{color:var(--acc)}
+.pc{cursor:pointer;border-radius:3px;padding:0 1px}
+.dis{text-decoration:underline wavy var(--bad);text-underline-offset:3px} .insm{color:var(--bad);font-weight:700}
+.pc.playing{outline:2px solid var(--acc)}
+.pc.ed{box-shadow:inset 0 -2px 0 var(--acc)}
+.norm{border-bottom:2px dotted var(--acc)} .skip{text-decoration:line-through;opacity:.6} .sspan{outline:2px dashed var(--acc);outline-offset:1px}
+.who{font:11px system-ui,sans-serif;color:var(--mut);margin-left:2px}
+#panel{position:fixed;bottom:0;left:0;right:0;background:var(--bg);border-top:1px solid var(--line);padding:8px 16px;font:13px system-ui,sans-serif;z-index:3;max-height:45vh;overflow:auto}
+#panel input{width:16em} #panel .wide{width:100%;box-sizing:border-box}
+.mut{color:var(--mut)}
+</style>
+<header>
+  <b>__TITLE__</b> · <select id="ch"></select>
+  <label><input type="checkbox" id="onlyDis"> problems only (mismatch, low confidence, unaligned)</label>
+  <label><input type="checkbox" id="showWho"> show speaker names</label>
+  <label><input type="checkbox" id="showAsr"> show ASR</label>
+  <button id="exp">Export edits</button> <button id="forget" title="drop edits kept in this browser (exported/saved ones stay)">forget browser edits</button> <span id="cnt" class="mut"></span>
+  <div class="mut">Click text to play it and edit its speaker or text (Enter saves). The panel has boxes to add how part of the text was said (normalisation) or to give part of it its own speaker; selecting text first fills them in. ⤓ joins a row with the next into one row (⤒ undoes it); to split, type | in the text box. Red left bar = unaligned audio or low alignment confidence.</div>
+  <div id="legend"></div>
+</header>
+<main id="text"></main>
+<div id="panel" hidden></div>
+<datalist id="readers"></datalist><datalist id="roles"></datalist>
+<audio id="au" preload="auto"></audio>
+<script>
+const D = __DATA__;
+if (window.LIVE) D.saved = window.LIVE.saved;   // served: the server's edits, not the build's
+const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+const KEY = "t2chapedit:" + D.rid;
+// Sproat et al. (2001) non-standard-word classes
+const NSW = [["NUM","cardinal number"],["NORD","ordinal"],["NTIME","time"],["NDATE","date"],["NYER","year"],["MONEY","money"],
+  ["PRCT","percentage"],["NDIG","digit sequence"],["NTEL","telephone"],["NIDE","identifier"],["NADDR","address number"],["NZIP","zip code"],
+  ["NRANGE","number range"],["NSCI","scientific number"],["NFRAC","fraction"],["EXPN","abbreviation"],["LSEQ","letter sequence"],
+  ["ASWD","read as word"],["MSPL","misspelling"],["SLNT","not spoken"],["PUNC","spoken punctuation"],["FNSP","funny spelling"],
+  ["URL","url/email"],["DIALECT","dialect mismatch (e.g. Americanism in a British text)"],["NONE","other / reader's variant"]];
+function guessClass(w) {
+  const t = w.trim();
+  if (/^\d{1,2}[:.]\d\d(\s*[AaPp]\.?\s*[Mm]\.?)?$/.test(t)) return "NTIME";
+  if (/^\d+(st|nd|rd|th)$/i.test(t)) return "NORD";
+  if (/^1[0-9]{3}$|^20[0-9]{2}$/.test(t)) return "NYER";
+  if (/^[£$€]\s?\d/.test(t) || /\d\s?(l\.|s\.|d\.)$/.test(t)) return "MONEY";
+  if (/\d+\s?%$/.test(t)) return "PRCT";
+  if (/^\d+\s*[-–]\s*\d+$/.test(t)) return "NRANGE";
+  if (/^\d+\/\d+$/.test(t)) return "NFRAC";
+  if (/^\d[\d,]*$/.test(t)) return "NUM";
+  if (/^[A-Z](\.\s?[A-Z])+\.?$/.test(t) || /^[A-Z]{2,}$/.test(t)) return "LSEQ";
+  if (/^[A-Z][a-z]{0,4}\.$/.test(t) || /^(Mr|Mrs|Dr|St|Capt|Col|Prof)\.?$/.test(t)) return "EXPN";
+  if (/^[IVXLCDM]+$/.test(t)) return "NUM";
+  return "NONE";
+}
+let E = {speaker: {}, merge: {}, split: {}, norm: [], text: {}, spans: []};
+for (const o of D.saved || []) {
+  if (o.type === "speaker") E.speaker[`${o.sup}#${o.piece}`] = {speaker: o.speaker, role: o.role || ""};
+  else if (o.type === "text") E.text[`${o.sup}#${o.piece}`] = o.text;   // (checked against the piece below)
+  else if (o.type === "merge") E.merge[o.sup] = {next: o.next};
+  else if (o.type === "split") (E.split[o.sup] = E.split[o.sup] || []).push(o.char);
+  else if (o.type === "norm") E.norm.push(o.segs ? o : {...o, segs: [{sup: o.sup, start: o.start, end: o.end}]});
+  else if (o.type === "speaker_span") E.spans.push(o.segs ? o : {...o, segs: [{sup: o.sup, start: o.start, end: o.end}]});
+}
+// browser edits from earlier builds: a text edit only survives if it still fits its piece
+// (after a re-split, an old correction of a shorter fragment would delete text)
+const PIECE = {}, UNIT = {}; for (const c of D.chapters) for (const r of c.rows) r.pieces.forEach((p, i) => { PIECE[`${r.id}#${i}`] = p.txt; UNIT[`${r.id}#${i}`] = r.unit; });
+const letters = t => [...t.toLowerCase()].filter(c => /[\p{L}\p{N}]/u.test(c)).join("");
+const bigrams = t => { const m = new Map(); for (let i = 0; i < t.length - 1; i++) { const g = t.slice(i, i + 2); m.set(g, (m.get(g) || 0) + 1); } return m; };
+const dice = (a, b) => { const A = bigrams(a), B = bigrams(b); let n = 0, ta = 0, tb = 0;
+  for (const v of A.values()) ta += v; for (const v of B.values()) tb += v; for (const [g, v] of A) n += Math.min(v, B.get(g) || 0);
+  return ta + tb ? 2 * n / (ta + tb) : 1; };
+// a text correction must be close to the piece it corrects (same words, edits in case/punctuation/a few letters)
+// only sentences can be re-split; header/footer/unreferenced corrections (which may add what was
+// said, e.g. "Chapter one. Read by mb.") always stand
+const fits = (k, t) => { const o = PIECE[k]; return o !== undefined && (UNIT[k] !== "S" || dice(letters(o), letters(t)) >= 0.85); };
+if (!window.LIVE) try { const L = JSON.parse(localStorage.getItem(KEY) || "{}");
+  for (const k of ["speaker", "merge", "split"]) Object.assign(E[k], L[k] || {});
+  for (const [k, t] of Object.entries(L.text || {})) if (fits(k, t)) E.text[k] = t;
+  for (const k of ["norm", "spans"]) for (const x of L[k] || []) { const y = x.segs ? x : {...x, segs: [{sup: x.sup, start: x.start, end: x.end}]};
+    if (!E[k].some(z => JSON.stringify(z.segs) === JSON.stringify(y.segs))) E[k].push(y); }
+} catch (e) {}
+for (const k of Object.keys(E.text)) if (!fits(k, E.text[k])) delete E.text[k];
+const save = () => { if (window.LIVE) push(); else try { localStorage.setItem(KEY, JSON.stringify(E)); } catch (e) {} count(); };
+readers.innerHTML = D.readers.map(n => `<option value="${esc(n)}">`).join("");
+roles.innerHTML = D.roles.map(n => `<option value="${esc(n)}">`).join("");
+const hue = i => `hsl(${(i * 137.5) % 360} 70% 50% / .28)`;
+const color = Object.fromEntries(D.keys.map((k, i) => [k, hue(i)]));
+const hidden = new Set();
+legend.innerHTML = D.keys.map(k => `<span data-k="${esc(k)}"><i style="background:${color[k]}"></i>${esc(D.legend[k] || k)}</span>`).join("");
+legend.onclick = e => { const s = e.target.closest("span"); if (!s) return; const k = s.dataset.k;
+  hidden.has(k) ? hidden.delete(k) : hidden.add(k); s.classList.toggle("off"); render(); };
+ch.innerHTML = D.chapters.map((c, i) => `<option value=${i}>${c.section} ${esc(c.title)}</option>`).join("");
+try { ch.value = localStorage.getItem(KEY + ":ch") || 0; } catch (e) {}
+const au = document.getElementById("au"), panel = document.getElementById("panel");
+let stopAt = null, playingEl = null, VIEW = [];
+// stop on time: "timeupdate" fires only every ~250 ms, which ran clips into the next word
+const watch = () => { if (stopAt === null) return;
+  if (au.currentTime >= stopAt || au.paused) { au.pause(); stopAt = null; playingEl?.classList.remove("playing"); return; }
+  requestAnimationFrame(watch); };
+function play(src, t0, t1, el) {
+  if (!au.src.endsWith(src)) au.src = src;
+  const go = () => { au.currentTime = Math.max(0, t0); stopAt = t1; au.play().then(() => requestAnimationFrame(watch)); };
+  au.readyState >= 1 ? go() : au.addEventListener("loadedmetadata", go, {once: true});
+  playingEl?.classList.remove("playing"); playingEl = el; el?.classList.add("playing");
+}
+// view rows: supervisions joined by ⤓ are shown (and edited) as one row
+function buildView(c) {
+  const out = []; let i = 0;
+  while (i < c.rows.length) {
+    const grp = [c.rows[i]];
+    while (E.merge[grp[grp.length - 1].id] && i + grp.length < c.rows.length) grp.push(c.rows[i + grp.length]);
+    const pieces = []; let base = 0;
+    grp.forEach((r, gi) => { r.pieces.forEach((p, pi) => pieces.push({...p, sup: r.id, pi, g0: base + (p.c0 - r.pieces[0].c0)}));
+      base += r.pieces.map(p => p.txt).join("").length + (gi < grp.length - 1 ? 1 : 0); });
+    const mm = []; grp.forEach(r => (r.mm || []).forEach(m => mm.push({sup: r.id, c0: m[0], c1: m[1], kind: m[2], heard: m[3]})));
+    out.push({ids: grp.map(r => r.id), rows: grp, mm, t0: Math.min(...grp.map(r => r.t0)), t1: Math.max(...grp.map(r => r.t1)),
+      unit: grp[0].unit, conf: Math.min(...grp.map(r => r.conf ?? 1)), asr: grp[0].asr && grp.length > 1 ?
+        Object.fromEntries(Object.keys(grp[0].asr).map(k => [k, grp.map(r => (r.asr || {})[k] || "").join(" ")])) : grp[0].asr, pieces});
+    i += grp.length;
+  }
+  return out;
+}
+const pkey = p => `${p.sup}#${p.pi}`;
+// text as shown: a piece with a text correction contributes its corrected text (offsets then refer to it)
+const shown = p => E.text[pkey(p)] ?? p.txt;
+const fullText = v => { let t = "", g = 0; for (const p of v.pieces) { p.s0 = t.length + (t ? 1 : 0) * (p.g0 > g ? 1 : 0); t = (p.g0 > g && t ? t + " " : t); p.s0 = t.length; t += shown(p); g = p.g0 + p.txt.length; } return t; };
+function segsToView(v, segs) {   // convert stored per-supervision segments to view offsets [a,b)
+  const out = [];
+  for (const s of segs) for (const p of v.pieces) if (p.sup === s.sup) {
+    const a = Math.max(s.start, p.c0), b = Math.min(s.end, p.c1); if (a < b) out.push([p.g0 + (a - p.c0), p.g0 + (b - p.c0)]); }
+  return out;
+}
+function pieceHTML(vi, v, k) {
+  const p = v.pieces[k], e = E.speaker[pkey(p)], te = E.text[pkey(p)];
+  const bg = hidden.has(p.key) ? "transparent" : color[p.key] || "transparent";
+  const head = `<span class="pc ${e || te !== undefined ? "ed" : ""}" data-v=${vi} data-k=${k} style="background:${bg}">`;
+  const tail = `</span>` + (showWho.checked ? `<span class=who>[${esc(e ? e.speaker : (D.legend[p.key] || "—"))}]</span>` : "");
+  if (te !== undefined) return head + esc(te) + tail;
+  const marks = [];
+  for (const n of E.norm) for (const [a, b] of segsToView(v, n.segs)) marks.push({a, b, cls: n.cls === "SKIP" ? "skip" : "norm", tip: n.cls === "SKIP" ? "not read" : `[${n.cls}] said: ${n.spoken}`});
+  for (const n of E.spans) for (const [a, b] of segsToView(v, n.segs)) marks.push({a, b, cls: "sspan", tip: `speaker: ${n.speaker}${n.role ? " (" + n.role + ")" : ""}`});
+  for (const m of v.mm || []) for (const [a, b] of segsToView(v, [{sup: m.sup, start: m.c0, end: Math.max(m.c1, m.c0)}]))
+    marks.push({a, b, cls: "dis", tip: m.kind === "del" ? "wav2vec2: (not heard)" : `wav2vec2 heard: ${m.heard}`});
+  for (const m of (v.mm || []).filter(m => m.kind === "ins"))   // insertions: a caret before the next word
+    for (const p2 of v.pieces) if (p2 === p && p2.sup === m.sup && m.c0 >= p2.c0 && m.c0 < p2.c1) marks.push({a: p2.g0 + (m.c0 - p2.c0), b: p2.g0 + (m.c0 - p2.c0), cls: "insm", tip: `wav2vec2 inserted: ${m.heard}`});
+  let pos = p.g0, html = "";
+  for (const m of marks.filter(m => (m.a < p.g0 + p.txt.length && m.b > p.g0) || (m.cls === "insm" && m.a >= p.g0 && m.a < p.g0 + p.txt.length)).sort((x, y) => x.a - y.a || (x.cls === "insm" ? -1 : 1))) {
+    const a = Math.max(m.a, p.g0), b = Math.min(m.b, p.g0 + p.txt.length); if (a < pos) continue;
+    html += esc(p.txt.slice(pos - p.g0, a - p.g0)) + (m.cls === "insm" ? `<span class=insm title="${esc(m.tip)}">‸</span>` :
+      `<span class=${m.cls} title="${esc(m.tip)}">${esc(p.txt.slice(a - p.g0, b - p.g0))}</span>`); pos = Math.max(pos, b); }
+  return head + html + esc(p.txt.slice(pos - p.g0)) + tail;
+}
+function render() {
+  const c = D.chapters[ch.value]; try { localStorage.setItem(KEY + ":ch", ch.value); } catch (e) {}
+  VIEW = buildView(c);
+  const od = onlyDis.checked;
+  text.innerHTML = VIEW.map((v, vi) => {
+    const low = v.conf < 0.6;
+    if (od && !low && v.unit !== "gap" && !(v.mm || []).length && !v.pieces.some(p => p.agree === false)) return "";
+    const ed = v.ids.length > 1 || v.pieces.some(p => E.speaker[pkey(p)] || E.text[pkey(p)] !== undefined) || v.ids.some(i => E.split[i]);
+    const last = v.ids[v.ids.length - 1];
+    return `<div class="row ${ed ? "edited" : ""} ${v.unit === "gap" ? "gap" : ""} ${low ? "low" : ""}" data-v=${vi}><span class=ctl data-a=play title="${esc(v.ids.join(" + "))}">▶</span>` +
+      (v.unit !== "S" && v.unit !== "gap" ? `<span class=unit>${v.unit}</span>` : "") +
+      v.pieces.map((p, k) => pieceHTML(vi, v, k) + (k < v.pieces.length - 1 && v.pieces[k + 1].sup !== p.sup ? " " : "")).join("") +
+      ` <span class=ctl data-a=merge title="join with the next row">⤓</span>` +
+      (v.ids.length > 1 ? `<span class=ctl data-a=unmerge title="undo the join">⤒ unjoin</span>` : "") +
+      (v.ids.some(i => E.split[i]) ? `<span class=unit>split</span>` : "") +
+      (low && v.unit !== "gap" ? `<span class=badge title="alignment confidence">conf ${v.conf.toFixed(2)}</span>` : "") +
+      ` <span class=unit>${v.t0.toFixed(1)}s</span>` +
+      (showAsr.checked && v.asr ? `<div class=asr>${Object.entries(v.asr).map(([k, x]) => `<b>${k}</b>: ${esc(x || "—")}`).join("<br>")}</div>` : "") + `</div>`;
+  }).join("");
+  count();
+}
+function count() { cnt.textContent = `${E.norm.length} normalisations · ${E.spans.length} sub-spans · ${Object.keys(E.text).length} texts · ${Object.keys(E.speaker).length} speakers · ${Object.keys(E.merge).length} joins`; }
+text.addEventListener("click", e => {
+  const c = D.chapters[ch.value], rowEl = e.target.closest(".row"); if (!rowEl) return;
+  const v = VIEW[rowEl.dataset.v], act = e.target.dataset.a;
+  if (act === "play") return play(c.audio, v.t0, v.t1, e.target);
+  if (act === "merge") { const last = v.ids[v.ids.length - 1], nxt = VIEW[+rowEl.dataset.v + 1]; if (!nxt) return;
+    E.merge[last] = {next: nxt.ids[0]}; save(); return render(); }
+  if (act === "unmerge") { for (const i of v.ids) delete E.merge[i]; save(); return render(); }
+  const pc = e.target.closest(".pc"); if (!pc || !window.getSelection().isCollapsed) return;
+  const p = v.pieces[pc.dataset.k]; play(c.audio, p.t0, v.t1, pc); /* from this piece to the end of the row */ openPanel(+rowEl.dataset.v, +pc.dataset.k);
+});
+let lastSel = "";
+text.addEventListener("mouseup", e => { const t = window.getSelection().toString(); const pc = e.target.closest(".pc"), rowEl = e.target.closest(".row");
+  if (t && pc && rowEl) { lastSel = t; openPanel(+rowEl.dataset.v, +pc.dataset.k); } });
+function findIn(v, w) {   // whole words first (case/spacing/punctuation ignored), then letters-only
+  const txt = fullText(v);
+  const toks = w.match(/[\p{L}\p{N}]+/gu) || [];
+  const esc_ = t => t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const lit = w.trim();
+  if (toks.length && /[^\p{L}\p{N}\s]/u.test(lit)) {   // typed punctuation picks the occurrence: "do:" = the "do" before the colon
+    const m = new RegExp("(?<![\\p{L}\\p{N}])" + esc_(lit).replace(/\s+/g, "\\s+"), "iu").exec(txt);
+    if (m) { let a = m.index, b = m.index + m[0].length;
+      while (a < b && !/[\p{L}\p{N}]/u.test(txt[a])) a++;
+      if (!/[.]$/.test(lit)) while (b > a && !/[\p{L}\p{N}’']/u.test(txt[b - 1])) b--;
+      return {a, b, exact: txt.slice(a, b)}; }
+  }
+  if (toks.length) {
+    const re = new RegExp("(?<![\\p{L}\\p{N}])" + toks.map(esc_).join("[^\\p{L}\\p{N}]+") + "(?![\\p{L}\\p{N}])", "iu");
+    const all = [...txt.matchAll(new RegExp(re.source, "giu"))];
+    if (all.length > 1) return {ambiguous: all.length};
+    const m = all[0];
+    if (m) { let a = m.index, b = m.index + m[0].length;
+      while (b < txt.length && /[.]/.test(txt[b]) && /[.]$/.test(w.trim())) b++;
+      return {a, b, exact: txt.slice(a, b)}; }
+  }
+  const keep = [], idx = [];
+  for (let i = 0; i < txt.length; i++) { const c = txt[i].toLowerCase(); if (/[\p{L}\p{N}]/u.test(c)) { keep.push(c); idx.push(i); } }
+  const k = [...w.toLowerCase()].filter(c => /[\p{L}\p{N}]/u.test(c)).join(""); if (!k) return null;
+  const j = keep.join("").indexOf(k); if (j < 0) return null;
+  let a = idx[j], b = idx[j + k.length - 1] + 1;
+  while (b < txt.length && /[.’']/.test(txt[b]) && /[.]/.test(w.trim().slice(-1))) b++;   // keep a typed final "."
+  return {a, b, exact: txt.slice(a, b)};
+}
+function textToNorms(p, t) {
+  // word diff of the printed piece against the typed text: each changed run becomes "said as",
+  // a deleted run "not read", an inserted run is attached to the word before it (or after it)
+  const W = str => [...str.matchAll(/[\p{L}\p{N}’'-]+/gu)].map(m => ({w: m[0], a: m.index, b: m.index + m[0].length}));
+  const A = W(p.txt), B = W(t), key = x => x.w.toLowerCase().replace(/’/g, "'");
+  const n = A.length, m = B.length, L = Array.from({length: n + 1}, () => new Int32Array(m + 1));
+  for (let i = n - 1; i >= 0; i--) for (let j = m - 1; j >= 0; j--)
+    L[i][j] = key(A[i]) === key(B[j]) ? L[i + 1][j + 1] + 1 : Math.max(L[i + 1][j], L[i][j + 1]);
+  const runs = []; let i = 0, j = 0, cur = null;
+  const flush = () => { if (cur) runs.push(cur); cur = null; };
+  while (i < n || j < m) {
+    if (i < n && j < m && key(A[i]) === key(B[j])) { flush(); i++; j++; continue; }
+    cur = cur || {i0: i, j0: j, i1: i, j1: j};
+    if (j < m && (i === n || L[i][j + 1] >= L[i + 1][j])) cur.j1 = ++j; else cur.i1 = ++i;
+  }
+  flush();
+  for (let k = runs.length - 1; k > 0; k--) {   // runs a word or two apart are one change (reordering)
+    const x = runs[k - 1], y = runs[k];
+    if (y.i0 - x.i1 <= 2) { x.i1 = y.i1; x.j1 = y.j1; runs.splice(k, 1); }
+  }
+  if (!runs.length) return null;
+  return runs.map(r => {
+    let i0 = r.i0, i1 = r.i1, j0 = r.j0, j1 = r.j1;
+    if (i0 === i1) { if (i0 > 0) { i0--; j0--; } else { i1++; j1++; } }   // pure insertion: anchor on a neighbour
+    const a = A[i0].a, b = A[i1 - 1].b, spoken = B.slice(j0, j1).map(x => x.w).join(" ");
+    return {segs: [{sup: p.sup, start: p.c0 + a, end: p.c0 + b}], text: p.txt.slice(a, b), spoken,
+            cls: spoken ? "NONE" : "SKIP", ...(spoken ? {} : {note: "not read"})};
+  });
+}
+function viewToSegs(v, a, b) {   // a, b index fullText(v); s0 = each piece's start in it
+  fullText(v);
+  const segs = [];
+  for (const p of v.pieces) { const len = shown(p).length, pa = Math.max(a, p.s0), pb = Math.min(b, p.s0 + len);
+    if (pa >= pb) continue;
+    const edited = E.text[pkey(p)] !== undefined;
+    const s0 = (edited ? 0 : p.c0) + (pa - p.s0), s1 = (edited ? 0 : p.c0) + (pb - p.s0);
+    const l = segs[segs.length - 1];
+    if (l && l.sup === p.sup && l.end === s0 && !edited && !l.basis) l.end = s1;
+    else segs.push(edited ? {sup: p.sup, piece: p.pi, start: s0, end: s1, basis: "edited_text"} : {sup: p.sup, start: s0, end: s1}); }
+  return segs;
+}
+function openPanel(vi, k) {
+  const v = VIEW[vi], p = v.pieces[k], id = pkey(p), e = E.speaker[id] || {};
+  const sel = lastSel; lastSel = "";
+  const asrHtml = v.asr ? `<div class=asr>${Object.entries(v.asr).map(([n, x]) => `<b>${n}</b>: ${esc(x || "—")}`).join("<br>")}</div>` : "";
+  panel.hidden = false;
+  panel.innerHTML = asrHtml + `<div><b>${esc(p.sup)}</b>${v.ids.length > 1 ? ` <span class=mut>(joined: ${v.ids.length} rows)</span>` : ""} · piece ${k + 1}/${v.pieces.length}
+    · ${p.t0.toFixed(1)}–${p.t1.toFixed(1)}s · text label: <b>${esc(p.role || "—")}</b>${p.name ? " (" + esc(p.name) + ")" : ""} · voice: ${esc(D.legend[p.key] || p.key || "—")}
+    ${p.agree === false ? `· <span style="color:var(--bad)">sounds like ${esc(D.legend[p.near] || p.near)}</span>` : ""}</div>
+    <div>speaker <input id=sp list=readers value="${esc(e.speaker || "")}" placeholder="${esc(D.legend[p.key] || "reader")}">
+    role <input id=ro list=roles value="${esc(e.role || "")}" placeholder="${esc(p.role || "role")}"> <button id=clr>clear</button></div>
+    <div>text <textarea id=tx class=wide rows=2>${esc(E.text[id] ?? p.txt)}</textarea>
+    <button id=txok>save text</button> <button id=txrevert>revert text</button>
+    <span class=mut>(capitalisation/punctuation; type <b>|</b> where a sentence should split)</span></div>
+    <div>normalise: written <input id=nw value="${esc(sel)}" placeholder="e.g. 8:35 P. M."> said as <input id=ns placeholder="e.g. eight thirty five pm"> <label title="the reader skipped these words"><input type=checkbox id=nskip> not read</label>
+    class <select id=nc>${NSW.map(([c, d]) => `<option value=${c}>${c} — ${d}</option>`).join("")}</select> <button id=nok>add</button></div>
+    <div>part with its own speaker: <input id=pw value="${esc(sel)}" placeholder="words in this row"> speaker <input id=pss list=readers>
+    role <input id=psr list=roles> <button id=pok>add</button></div><div id=lst></div><div id=perr style="color:var(--bad)"></div>`;
+  const nw = document.getElementById("nw"), nc = document.getElementById("nc");
+  const setGuess = () => { if (nw.value) nc.value = guessClass(nw.value); }; setGuess(); nw.oninput = setGuess;
+  const upd = () => { const sp = document.getElementById("sp").value.trim(), ro = document.getElementById("ro").value.trim();
+    sp || ro ? E.speaker[id] = {speaker: sp, role: ro} : delete E.speaker[id]; save(); render(); };
+  document.getElementById("sp").onchange = upd; document.getElementById("ro").onchange = upd;
+  document.getElementById("clr").onclick = () => { delete E.speaker[id]; save(); render(); openPanel(vi, k); };
+  document.getElementById("txok").onclick = () => { let t = document.getElementById("tx").value; const cuts = []; let q;
+    while ((q = t.indexOf("|")) >= 0) { cuts.push(p.c0 + q); t = t.slice(0, q) + t.slice(q + 1); }
+    if (cuts.length) E.split[p.sup] = [...new Set([...(E.split[p.sup] || []), ...cuts])].sort((x, y) => x - y);
+    if (t !== p.txt && (v.unit === "S" || v.unit === "L") && E.text[id] === undefined) {
+      const ns = textToNorms(p, t);
+      if (ns && confirm(`This changes the book's words. Book text stays as printed; what the reader said is a normalisation.\n\n` +
+          ns.map(n => `“${n.text}” → ${n.cls === "SKIP" ? "(not read)" : "“" + n.spoken + "”"}`).join("\n") +
+          `\n\nOK = record these normalisations · Cancel = keep it as a text edit`)) {
+        for (const n of ns) { E.norm = E.norm.filter(x => JSON.stringify(x.segs) !== JSON.stringify(n.segs)); E.norm.push(n); }
+        save(); render(); openPanel(vi, k); return; }
+    }
+    t === p.txt ? delete E.text[id] : E.text[id] = t; save(); render(); };
+  document.getElementById("tx").onkeydown = ev => { if (ev.key === "Enter" && !ev.shiftKey) { ev.preventDefault(); document.getElementById("txok").click(); } };
+  document.getElementById("txrevert").onclick = () => { delete E.text[id]; save(); render(); openPanel(vi, k); };
+  const err = m => document.getElementById("perr").textContent = m;
+  document.getElementById("nok").onclick = () => { const f = nw.value && findIn(v, nw.value), sp = document.getElementById("ns").value.trim();
+    if (f && f.ambiguous) return err(`“${nw.value}” occurs ${f.ambiguous} times here: add a neighbouring word or the punctuation after it (e.g. “do:”)`);
+    if (!f) return err("“written” must be words from this row (spacing, case and punctuation don’t matter)");
+    const skip = document.getElementById("nskip").checked;
+    if (!sp && !skip) return err("give the spoken form, or tick “not read”");
+    const segsN = viewToSegs(v, f.a, f.b); E.norm = E.norm.filter(x => JSON.stringify(x.segs) !== JSON.stringify(segsN));
+    E.norm.push(skip ? {segs: segsN, text: f.exact, spoken: "", cls: "SKIP", note: "not read"} : {segs: segsN, text: f.exact, spoken: sp, cls: nc.value});
+    save(); render(); openPanel(vi, k); };
+  document.getElementById("ns").onkeydown = ev => { if (ev.key === "Enter") document.getElementById("nok").click(); };
+  document.getElementById("pok").onclick = () => { const w = document.getElementById("pw").value, f = w && findIn(v, w), sp = document.getElementById("pss").value.trim();
+    if (f && f.ambiguous) return err(`“${w}” occurs ${f.ambiguous} times here: add a neighbouring word or the punctuation after it`);
+    if (!f) return err("“part” must be words from this row"); if (!sp) return err("give the speaker");
+    const segsS = viewToSegs(v, f.a, f.b); E.spans = E.spans.filter(x => JSON.stringify(x.segs) !== JSON.stringify(segsS));
+    E.spans.push({segs: segsS, text: f.exact, speaker: sp, role: document.getElementById("psr").value.trim()}); save(); render(); openPanel(vi, k); };
+  const lst = document.getElementById("lst"), mine = x => x.segs.some(s => v.ids.includes(s.sup));
+  E.norm.forEach((n, i) => { if (mine(n)) lst.insertAdjacentHTML("beforeend", `<div class=mut>normalised “${esc(n.text)}” → ${n.cls === "SKIP" ? "(not read)" : esc(n.spoken)} [${n.cls}] <button data-dn=${i}>remove</button></div>`); });
+  E.spans.forEach((n, i) => { if (mine(n)) lst.insertAdjacentHTML("beforeend", `<div class=mut>part “${esc(n.text)}” → ${esc(n.speaker)}${n.role ? " (" + esc(n.role) + ")" : ""} <button data-ds=${i}>remove</button></div>`); });
+  lst.querySelectorAll("[data-dn]").forEach(b => b.onclick = () => { E.norm.splice(+b.dataset.dn, 1); save(); render(); openPanel(vi, k); });
+  lst.querySelectorAll("[data-ds]").forEach(b => b.onclick = () => { E.spans.splice(+b.dataset.ds, 1); save(); render(); openPanel(vi, k); });
+}
+forget.onclick = () => { try { localStorage.removeItem(KEY); } catch (e) {} location.reload(); };
+ch.onchange = render; onlyDis.onchange = render; showWho.onchange = render; showAsr.onchange = render;
+const SAVED = new Set((D.saved || []).map(o => JSON.stringify(o)));
+function collect() {
+  const out = [];
+  for (const [k, v] of Object.entries(E.speaker)) { const [sup, piece] = k.split("#"); out.push({type: "speaker", sup, piece: +piece, ...v}); }
+  for (const [sup, v] of Object.entries(E.merge)) out.push({type: "merge", sup, next: v.next});
+  for (const [sup, v] of Object.entries(E.split)) for (const c_ of v) out.push({type: "split", sup, char: c_});
+  // one entry per stretch: a re-added duplicate (same segments) replaces the earlier one
+  const uniq = xs => [...new Map(xs.map(x => [JSON.stringify(x.segs), x])).values()];
+  for (const n of uniq(E.norm)) { const {sup, start, end, ...r} = n; out.push({type: "norm", ...r}); }
+  for (const n of uniq(E.spans)) { const {sup, start, end, note, ...r} = n; out.push({type: "speaker_span", ...r, ...(note ? {note} : {})}); }
+  for (const [k, v] of Object.entries(E.text)) { const [sup, piece] = k.split("#"); out.push({type: "text", sup, piece: +piece, text: v}); }
+  return out;
+}
+const sortedJSON = x => JSON.stringify(x, (k, v) => v && typeof v === "object" && !Array.isArray(v) ? Object.fromEntries(Object.entries(v).sort()) : v);
+const ekey = o => ["speaker", "text"].includes(o.type) ? `${o.type}|${o.sup}|${o.piece ?? 0}` : ["norm", "speaker_span"].includes(o.type) ?
+  `${o.type}|${sortedJSON(o.segs)}` : o.type === "split" ? `split|${o.sup}|${o.char}` : o.type === "merge" ? `merge|${o.sup}` : `${o.type}|${sortedJSON(o)}`;
+// served: every change is saved on the server (removals only of records this page loaded)
+// what this page actually loaded (a saved record it couldn't place is never removed by it)
+let LOADED = window.LIVE ? new Map(collect().map(o => [ekey(o), o])) : null, pushT = null;
+function push() {
+  clearTimeout(pushT);
+  pushT = setTimeout(async () => {
+    const out = collect(), now = new Set(out.map(ekey)), removed = [...LOADED].filter(([k]) => !now.has(k)).map(([, o]) => o);
+    try {
+      const r = await fetch(`/api/${encodeURIComponent(D.rid)}/edits`, {method: "POST", headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({edits: out, removed})});
+      const j = await r.json(); if (!r.ok) throw new Error(j.error || r.status);
+      LOADED = new Map(out.map(o => [ekey(o), o]));
+      srv.textContent = `saved ✓ ${new Date().toLocaleTimeString()} (${j.total})`; srv.style.color = "";
+    } catch (e) { srv.textContent = `NOT SAVED: ${e.message}`; srv.style.color = "var(--bad)"; }
+  }, 600);
+}
+const srv = document.createElement("span"); srv.className = "mut"; exp.after(srv);
+if (window.LIVE) { srv.textContent = "server: edits save automatically"; exp.hidden = true; }
+exp.onclick = () => {
+  const out = collect();
+  // only what is new or changed since this bundle was built (the rest is already on the server)
+  const same = o => [...SAVED].some(x => { const y = JSON.parse(x); const {note: _a, ...yy} = y; const {note: _b, ...oo} = o;
+    return JSON.stringify(Object.keys(oo).sort().map(k => [k, oo[k]])) === JSON.stringify(Object.keys(yy).sort().map(k => [k, yy[k]])); });
+  const fresh = out.filter(o => !same(o));
+  const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([fresh.map(o => JSON.stringify(o)).join("\n") + "\n"]));
+  a.download = `${D.rid}_chapter_edits.jsonl`; a.click();
+  cnt.textContent += ` · exported ${fresh.length} new`;
+};
+render();
+</script>
