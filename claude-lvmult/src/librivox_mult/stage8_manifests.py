@@ -31,7 +31,7 @@ from multiprocessing import Pool
 from pathlib import Path
 
 OUT = Path("/out")
-VERSION = "stage8-0.2"
+VERSION = "stage8-0.3"  # 0.3: custom.text_modern
 EPS = 0.011  # seconds of slack for rounded times
 
 
@@ -68,6 +68,7 @@ def supervision(seg: dict, g: str, work: str, rid: str, sec7: dict, rec: dict, r
     custom = {"segmentation": g, "unit": seg["unit"], "text_id": seg["text_id"],
               "gutenberg": sec7["text"], "section": sec7["section"],
               "verbatim": seg["verbatim"], "src_span": seg["src_span"],
+              "text_modern": seg.get("text_modern", seg["text"]),
               "boundary": seg["boundary"], "pause_before": seg["pause_before"],
               "pause_after": seg["pause_after"], "dysfluencies": seg["dysfluencies"],
               "nsw": seg["nsw"], "confidence": seg["confidence"],

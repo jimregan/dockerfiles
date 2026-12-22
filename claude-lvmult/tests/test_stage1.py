@@ -187,3 +187,13 @@ def test_plaintext_poem(splitter):
     assert [b["kind"] for b in d["blocks"]] == ["heading", "verse", "verse"]
     assert len(d["poems"]) == 1 and d["poems"][0]["title"] == "No Second Troy"
     assert d["poems"][0]["n_lines"] == 4 and d["poems"][0]["confidence"] == "markup"
+
+
+def test_splitter_keeps_clock_times():
+    from librivox_mult.stage1_text import Splitter
+    sp = Splitter()
+    try:
+        out = sp("Bistritz.—Left Munich at 8:35 P. M., on 1st May; should have arrived at 6:46, but train was late. Next.")
+    finally:
+        sp.close()
+    assert out == ["Bistritz.—Left Munich at 8:35 P. M., on 1st May; should have arrived at 6:46, but train was late.", "Next."]

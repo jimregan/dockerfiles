@@ -31,8 +31,10 @@ import sys
 import unicodedata
 from pathlib import Path
 
+from .modern import modernise
+
 OUT = Path("/out")
-TEXT_VERSION = "stage4-0.1"  # the NeMo step (worker); outputs keep this unless it changes
+TEXT_VERSION = "stage4-0.2"  # 0.2: archaic compounds modernised (modern.py); the NeMo step (worker); outputs keep this unless it changes
 VERSION = "stage4-0.4"       # the selection step
 LIGATURES = str.maketrans({"æ": "ae", "œ": "oe", "ß": "ss", "ø": "o", "ð": "d", "þ": "th", "ł": "l",
                            "’": "'", "‘": "'"})
@@ -46,11 +48,17 @@ JOINERS = set(",.:/–-")  # inside numbers: 20,000  8.45  12:30  1/2  1848-53
 ROMAN = re.compile(r"^[IVXLCDM]{2,}$")
 
 
+
 def plain_words(surface: str) -> list[str]:
     """A non-NSW token's spoken words: lower-case, diacritics folded, hyphens split."""
     t = unicodedata.normalize("NFKD", surface.lower().translate(LIGATURES))
     t = "".join(c for c in t if not unicodedata.combining(c))
     return [w.strip("'") for w in re.split(r"[^a-z']+", t) if w.strip("'")]
+
+
+MONTHS = {"january", "february", "march", "april", "may", "june", "july", "august", "september",
+          "october", "november", "december", "jan", "feb", "mar", "apr", "jun", "jul", "aug", "sep", "sept",
+          "oct", "nov", "dec"}
 
 
 def find_nsw(doc: dict) -> list[dict]:
@@ -103,6 +111,13 @@ def find_nsw(doc: dict) -> list[dict]:
         # ordinals/abbreviations read differently depending on what precedes them
         prev = next((S[j] for j in range(x["tok_start"] - 1, max(-1, x["tok_start"] - 3), -1) if not P[j]), "")
         x["context"] = prev if x["kind"] == "roman" else ""
+        if x["kind"] == "number" and re.fullmatch(r"\d{1,2}", x["surface"]) and 1 <= int(x["surface"]) <= 31:
+            nxt = S[x["tok_end"]] if x["tok_end"] < n else ""
+            before = S[x["tok_start"] - 1] if x["tok_start"] > 0 else ""
+            if nxt.lower() in MONTHS:
+                x["date"] = "day_month"      # "9 May": ninth of May / the ninth of May / nine May
+            elif before.lower() in MONTHS:
+                x["date"] = "month_day"      # "May 9": May ninth / May the ninth / May nine
         x["query"] = f"{prev} {x['surface']}" if x["context"] else x["surface"]
     return out
 
@@ -161,7 +176,7 @@ def cmd_text(a) -> int:
                     words.extend([w, t, k] for w in nsws[k]["default"].split())
                 continue
             if not p:
-                words.extend([w, t, -1] for w in plain_words(s))
+                words.extend([w, t, -1] for w in plain_words(modernise(s)))
         out = {"meta": {"text": tid, "version": TEXT_VERSION, "stage1_sha256": sha, "n_tagged": a.n_tagged},
                "nsw": nsws, "words": words}
         dst.parent.mkdir(parents=True, exist_ok=True)
@@ -219,6 +234,10 @@ def rule_candidates(x: dict) -> list[str]:
             n = int(num.replace(",", ""))
             if ordn:
                 out.append(" ".join(re.split(r"[\s,-]+", num2words(n, to="ordinal"))))
+            elif x.get("date"):
+                o = " ".join(re.split(r"[\s,-]+", num2words(n, to="ordinal")))
+                c = " ".join(re.split(r"[\s,-]+", num2words(n)))
+                out += ([f"{o} of", f"the {o} of", o, c] if x["date"] == "day_month" else [o, f"the {o}", c])
             elif frac:  # 8.45 / 12:30 as a time; 3.14 as a decimal
                 f = int(frac)
                 hm = number_variants(n)[0] + " " + (number_variants(f)[0] if f else "o'clock")
@@ -317,14 +336,14 @@ def cmd_select(a) -> int:
     texts: dict[str, dict] = {}
     n_sec = n_nsw = 0
     for r in inv:
-        if (a.work and r["work"] not in a.work) or (a.reading and r["librivox_slug"] not in a.reading):
+        if (a.work and r["work"] not in a.work) or (a.reading and not {r["librivox_slug"], r["reading_id"]} & set(a.reading)):
             continue
         s3p = a.out / "stage3" / r["work"] / f"{r['reading_id']}.json"
         if not s3p.exists():
             continue
         s3 = json.loads(s3p.read_text())
         dst = a.out / "stage4" / r["work"] / f"{r['reading_id']}.json"
-        key = hashlib.sha256((s3p.read_text() + VERSION).encode()).hexdigest()[:16]
+        key = hashlib.sha256((s3p.read_text() + VERSION + TEXT_VERSION).encode()).hexdigest()[:16]  # a new text step invalidates
         if dst.exists() and not a.force and json.loads(dst.read_text()).get("input_sha") == key:
             continue
         out = {"version": VERSION, "input_sha": key, "reading_id": r["reading_id"], "sections": []}

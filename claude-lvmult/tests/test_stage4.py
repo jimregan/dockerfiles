@@ -76,3 +76,11 @@ def test_rule_candidates():
     assert "eighteen seventy two" in c("1872", "number")
     assert "et cetera" in c("&c.", "abbrev") and "number seven" in c("No. 7", "abbrev")
     assert c("XII", "roman") == ["twelve", "the twelfth"]
+
+
+def test_day_month_dates_get_ordinal_candidates():
+    xs = {x["surface"]: x for x in s4.find_nsw(doc("Letter of 9 May. Written on May 25, at noon."))}
+    assert xs["9"]["date"] == "day_month" and xs["25"]["date"] == "month_day"
+    assert "ninth of" in s4.rule_candidates(xs["9"]) and "the ninth of" in s4.rule_candidates(xs["9"])
+    assert "twenty fifth" in s4.rule_candidates(xs["25"])
+    assert "date" not in {x["surface"]: x for x in s4.find_nsw(doc("He had 9 sheep."))}["9"]

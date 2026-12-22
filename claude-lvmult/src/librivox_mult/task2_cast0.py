@@ -361,7 +361,7 @@ def reading_lines(r: dict) -> list[dict]:
 
 
 GOLD = OUT / "review" / "task2" / "cast0_gold"
-IN_PROGRESS = {"lv9632"}
+IN_PROGRESS: set[str] = set()
 
 
 def apply_gold(rid: str, lines: list[dict]) -> bool:

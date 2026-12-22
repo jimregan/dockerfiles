@@ -368,8 +368,12 @@ class Splitter:
         t = text.replace("\n", " ").strip()
         if not t:
             return []
+        # Moses splits after a colon followed by a digit ("at 8:" | "35 P. M."): protect clock
+        # times and ratios (d:dd) with U+2236 RATIO and restore it in the output
+        t = re.sub(r"(?<=\d):(?=\d)", "\u2236", t)
         out, buf = [], ""
         for s in self._ms([t]):
+            s = s.replace("\u2236", ":")
             buf = f"{buf} {s}" if buf else s
             if not buf.endswith(";"):
                 out.append(buf)
@@ -731,7 +735,7 @@ def select_sources(a, gdir: Path) -> list[tuple[str, Path]]:
             r = json.loads(line)
             if a.work and r["work"] not in a.work:
                 continue
-            if a.reading and r["librivox_slug"] not in a.reading:
+            if a.reading and not {r["librivox_slug"], r.get("reading_id")} & set(a.reading):
                 continue
             ids.update(r.get("texts") or [f"pg{g}" for g in r["gutenberg_ids"]])
     files = plain_files()

@@ -35,6 +35,37 @@ def cut(src: str, t0: float, t1: float, name: str) -> str:
     return f"clips/{name}"
 
 
+def reviewed(rid: str, x: dict, _cache: dict = {}) -> bool:
+    """Turns Jim has already reviewed (voice_review_marks.tsv, ids rid/section/start) are left out."""
+    if "marks" not in _cache:
+        p = OUT / "review" / "task2" / "voice_review_marks.tsv"
+        marks = set()
+        if p.exists():
+            for ln in p.read_text().splitlines():
+                f = ln.split("\t")[0].split("/")
+                if len(f) == 3:
+                    try:
+                        marks.add((f[0], f[1], round(float(f[2]), 1)))
+                    except ValueError:
+                        pass
+        _cache["marks"] = marks
+    return (rid, x["section"], round(x["start"], 1)) in _cache["marks"]
+
+
+def all_labels(text: str, cache: dict) -> dict:
+    """quote index -> {provider: "role (name)"} for every labelling run (Claude and both local passes)."""
+    if text not in cache:
+        lab = OUT / "task2" / "labels"
+        out: dict = {}
+        for d in sorted(x for x in lab.iterdir() if x.is_dir() and x.name not in ("requests", "batches") and not x.name.endswith("_v0")):
+            for f in d.glob(f"{text}-d*.json"):
+                for q in json.loads(f.read_text())["quotes"]:
+                    nm = q.get("name") or q.get("other_name") or ""
+                    out.setdefault(q["quote"], {})[d.name] = (q.get("role") or q.get("speaker") or "?") + (f" ({nm})" if nm and nm != q.get("role") else "")
+        cache[text] = out
+    return cache[text]
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--per-reading", type=int, default=15)
@@ -43,6 +74,7 @@ def main(argv: list[str] | None = None) -> int:
     inv = {json.loads(x)["reading_id"]: json.loads(x) for x in (OUT / "inventory.jsonl").read_text().splitlines()}
     (DST / "clips").mkdir(parents=True, exist_ok=True)
     rows = []
+    lab_cache: dict = {}
     for f in sorted((OUT / "task2" / "voice").glob("*/*.json")):
         res = json.loads(f.read_text())
         rid, work = res["reading_id"], res["work"]
@@ -59,11 +91,13 @@ def main(argv: list[str] | None = None) -> int:
             names[key].update(c["roles"])
             names[key].add("read by " + ", ".join(x["name"] for x in c["readers"]))
         turns = res["turns"]
+        tt = json.load(gzip.open(OUT / "task2" / "turns" / work / f"{rid}.json.gz", "rt"))
+        sec_text = {x["section"]: x["text"] for x in tt["sections"]}
         best = {}
         for x in turns:
             if x["key"] and x["agree"] and (x["key"] not in best or x["own_sim"] > best[x["key"]]["own_sim"]):
                 best[x["key"]] = x
-        miss = [x for x in turns if x["agree"] is False]
+        miss = [x for x in turns if x["agree"] is False and not reviewed(rid, x)]
         miss.sort(key=lambda x: -(x["nearest_sim"] - (x["own_sim"] or 0)))
         pick = [x for x in miss if x["quote"] is not None][:a.per_reading] + \
                [x for x in miss if x["quote"] is None][:a.narration]
@@ -85,6 +119,7 @@ def main(argv: list[str] | None = None) -> int:
                          "at": f"section {x['section']} {x['start']:.1f}–{x['end']:.1f}s",
                          "kind": "quote" if x["quote"] is not None else "narration",
                          "role": x["role"], "name": x["name"], "text": sups.get(x["sup"], "")[:300],
+                         "labels": all_labels(sec_text.get(x["section"], ""), lab_cache).get(x["quote"], {}) if x["quote"] is not None else {},
                          "clip": cut(paths[x["section"]], x["start"], x["end"], f"{rid}_{x['section']}_{x['start']:.2f}.mp3"),
                          "own": {"key": desc(x["key"]), "sim": x["own_sim"], "ex": example(x["key"])},
                          "near": {"key": desc(x["nearest"]), "sim": x["nearest_sim"], "ex": example(x["nearest"])}})

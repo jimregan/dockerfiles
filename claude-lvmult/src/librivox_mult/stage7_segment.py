@@ -30,13 +30,16 @@ import re
 import sys
 from collections import Counter
 from multiprocessing import Pool
+
+from .modern import modernise
 from pathlib import Path
 
 OUT = Path("/out")
-VERSION = "stage7-0.4"
+VERSION = "stage7-0.7"  # 0.6: text_modern; 0.7: unspoken markers kept between neighbours
 MIN_CUT_SIL = 0.1
 PAD = 0.25
 EDGE_PAD = 0.25
+STRAY_MIN_REF = 5
 X_MIN_WORDS = 15  # a run of this many inserted words is its own segment (unreferenced speech)
 
 
@@ -153,6 +156,29 @@ def segment_section(sec5: dict, sec6: dict | None, sec4: dict | None, hyp: list[
         last_ref = max(p for p in range(p0, p1) if words[p][0] >= 0) if ref_rows else None
         segs.append({"u": u, "p": [p0, p1], "id": sid, "text_id": text_id, "ref_rows": ref_rows,
                      "hyp_p": hyp_p, "last_ref": last_ref})
+    # a long sentence with a single matched word is a skipped sentence plus a stray word aligned
+    # into it (Dracula ch. 1: "Dracula." from the letter signature matched to "Count Dracula" in the
+    # skipped 4 May entry): the sentence is unspoken and the word goes, as inserted material, to the
+    # neighbouring segment it was spoken next to (never dropped)
+    moved: dict = {}
+    for k, s in enumerate(segs):
+        if s["u"][0] != "S" or len(s["hyp_p"]) != 1 or len(s["ref_rows"]) < STRAY_MIN_REF:
+            continue
+        p = s["hyp_p"][0]
+        if sum(1 for q in range(*s["p"]) if words[q][2] == "cor") > 1:
+            continue
+        prev = next((segs[j] for j in range(k - 1, -1, -1) if segs[j]["hyp_p"]), None)
+        nxt_ = next((segs[j] for j in range(k + 1, len(segs)) if segs[j]["hyp_p"]), None)
+        cands = [(abs(words[p][3] - words[prev["hyp_p"][-1]][4]), prev) if prev else None,
+                 (abs(words[nxt_["hyp_p"][0]][3] - words[p][4]), nxt_) if nxt_ else None]
+        cands = [c for c in cands if c]
+        if not cands:
+            continue
+        nb = min(cands, key=lambda c: c[0])[1]   # the spoken segment nearest in time
+        nb["hyp_p"] = sorted(nb["hyp_p"] + [p])
+        nb.setdefault("extra_p", []).append(p)
+        s["hyp_p"] = []
+        moved[p] = s["id"]
     for k, s in enumerate(segs):
         if k == 0:
             first = next((words[p][3] for p in s["hyp_p"]), None)
@@ -184,7 +210,9 @@ def segment_section(sec5: dict, sec6: dict | None, sec4: dict | None, hyp: list[
             idx[p] = len(align)
             align.append({"symbol": hyp[j] + ("-" if j in partial_tok else ""), "start": st,
                           "duration": round(en - st, 3), "score": sc})
-        edits = [[words[p][2], words[p][0], idx.get(p, -1)] for p in range(*s["p"])]
+        edits = [["del" if p in moved else words[p][2], words[p][0], -1 if p in moved else idx.get(p, -1)]
+                 for p in range(*s["p"])]
+        edits += [["ins", -1, idx[p]] for p in s.get("extra_p", [])]
         dys = []
         for sp in sec5["spans"]:
             if sp["pairs"][1] <= s["p"][0] or sp["pairs"][0] >= s["p"][1] or sp["type"] in ("orth",):
@@ -216,11 +244,20 @@ def segment_section(sec5: dict, sec6: dict | None, sec4: dict | None, hyp: list[
             conf = round(cor / max(1, len(s["ref_rows"])) * (sum(sc) / len(sc) if sc else 0.0), 4)
         out.append({"id": s["id"], "text_id": s["text_id"], "unit": u[0] if u[0] not in ("H", "X") else s["id"].rsplit("/", 1)[1][0],
                     "start": round(t0, 3), "duration": round(max(0.0, t1 - t0), 3), "spoken": spoken,
-                    "text": text, "src_span": src_span, "verbatim": " ".join(a["symbol"] for a in align),
+                    "text": text, "text_modern": modernise(text), "src_span": src_span, "verbatim": " ".join(a["symbol"] for a in align),
                     "alignment": align, "edits": edits,
                     "boundary": {"start": s["b_start"], "end": s["b_end"]},
                     "pause_before": s["pause_before"], "pause_after": s["pause_after"],
                     "dysfluencies": dys, "nsw": nsws, "confidence": conf, "header_footer": hf})
+    # an unspoken unit is a zero-length marker: keep it between its neighbours, which may have grown
+    # past its midpoint (a stray word moved into the previous segment)
+    for k, o in enumerate(out):
+        if o["spoken"]:
+            continue
+        lo = max((x["start"] + x["duration"] for x in out[:k]), default=0.0)
+        hi = next((x["start"] for x in out[k + 1:] if x["spoken"]), None)
+        t = max(o["start"], lo)
+        o["start"] = round(min(t, hi) if hi is not None and hi >= lo else t, 3)
     return out
 
 

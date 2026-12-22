@@ -67,15 +67,37 @@ def quote_labels(text: str) -> dict[int, dict]:
     return out
 
 
+def cast_gold(r: dict) -> dict | None:
+    p = OUT / "task2" / "cast_gold" / f"{r['reading_id']}.json"
+    return json.loads(p.read_text()) if p.exists() else None
+
+
 def reader_of(r: dict) -> dict[str, str]:
+    """Role -> voice key. Jim's chapter-0 gold (task2_cast_gold) is authoritative; each page
+    role is matched to the gold role it names (the labels use the page's role spellings), and
+    the page's own reader is used only where the gold has no such role."""
+    from rapidfuzz import fuzz
     p = OUT / "task2" / "reader_ids.json"
     ids = json.loads(p.read_text()).get(r["reading_id"], {}) if p.exists() else {}
+    gold = cast_gold(r)
     out = {}
     for c in r.get("cast") or []:
         key = "+".join(f"librivox:{x['id'] or ids[x['name']]}" if (x["id"] or x["name"] in ids) else x["name"]
                        for x in c["readers"])
         for role in c["roles"]:
-            out.setdefault(role.strip(), key)
+            role = role.strip()
+            if gold and gold["roles"]:
+                exact = [g for g in gold["roles"] if g.lower().removeprefix("the ") == role.lower().removeprefix("the ")]
+                best = exact[0] if exact else max(gold["roles"], key=lambda g: (fuzz.token_set_ratio(g.lower(), role.lower()),
+                                                                              fuzz.ratio(g.lower(), role.lower())))
+                if (exact or fuzz.ratio(best.lower(), role.lower()) >= 85) and gold["roles"][best]:
+                    key = "+".join(f"librivox:{i}" for i in gold["roles"][best])
+            out.setdefault(role, key)
+    if gold:
+        for g, gids in gold["roles"].items():
+            out.setdefault(g, "+".join(f"librivox:{i}" for i in gids))
+    if gold and gold["narrators"]:
+        out["Narrator"] = "+".join(f"librivox:{i}" for i in gold["narrators"])
     if "Narrator" not in out:
         out["Narrator"] = next((v for k, v in out.items() if "narrator" in k.lower()), "Narrator")
     return out
@@ -148,6 +170,23 @@ def assign_narrators(rows: list[dict], E: np.ndarray, sec_readers: dict[str, lis
                  and len(idx) >= MIN_TURNS and float(np.max(C @ centroid(E[idx]))) < NARR_MATCH]
     rest = [i for sec in unmatched for i in by_sec[sec]]
     G = centroid(E[rest]) if len(rest) >= MIN_TURNS else None
+    # several narrators and no per-section credits (C&P: Mary J and Piotr Nader): group the sections
+    # by their narration voice (2-means on section centroids), one key per group; which group is
+    # which narrator is decided later (chapter-0 enrollment)
+    narr_key = next((rows[i]["key"] for idx in by_sec.values() for i in idx), None)
+    if narr_key and "+" in narr_key and not any(sec_readers.get(sec) for sec in by_sec):
+        secs = [sec for sec, idx in sorted(by_sec.items()) if sec not in out and len(idx) >= MIN_TURNS]
+        if len(secs) >= 4:
+            S = np.array([centroid(E[by_sec[sec]]) for sec in secs])
+            n_groups = min(narr_key.count("+") + 1, len(secs))
+            cent = S[np.linspace(0, len(secs) - 1, n_groups).astype(int)]
+            for _ in range(20):
+                lab = np.argmax(S @ cent.T, axis=1)
+                cent = np.array([centroid(S[lab == g]) if (lab == g).any() else cent[g] for g in range(n_groups)])
+            for sec, g in zip(secs, lab):
+                for i in by_sec[sec]:
+                    rows[i]["key"] = f"{narr_key}#{g + 1}"
+                out[sec] = {"key": f"{narr_key}#{g + 1}", "source": "narrator group"}
     for sec, idx in sorted(by_sec.items()):
         if sec in out or len(idx) < MIN_TURNS:
             continue
@@ -198,6 +237,13 @@ def process(r: dict) -> dict:
     sec_readers = {} if has_narrator else {
         s["section"]: [f"librivox:{x['id']}" if x["id"] else x["name"] for x in s["readers"]]
         for s in r["sections"] if s.get("readers")}
+    gold = cast_gold(r)
+    if gold:
+        # per-section narrators (Just So) and Group-chapter readers (Dracula) from Jim's gold
+        for sec, v in gold["sections"].items():
+            cand = v["narrators"] or v["readers"]
+            if cand:
+                sec_readers[sec] = [f"librivox:{i}" for i in cand]
     narrators = assign_narrators(rows, E, sec_readers)
     groups = collections.defaultdict(list)
     for i, x in enumerate(rows):

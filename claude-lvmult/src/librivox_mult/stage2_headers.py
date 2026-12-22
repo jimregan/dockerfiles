@@ -444,7 +444,7 @@ def main(argv: list[str] | None = None) -> int:
     out_root = a.out / "stage2"
     rows = [json.loads(x) for x in a.inventory.read_text().splitlines()]
     sel = [r for r in rows if (not a.work or r["work"] in a.work)
-           and (not a.reading or r["librivox_slug"] in a.reading)]
+           and (not a.reading or {r["librivox_slug"], r.get("reading_id")} & set(a.reading))]
     todo, done = [], []
     for r in sel:
         dst = out_root / r["work"] / f"{r['reading_id'].replace(':', '_')}.json"

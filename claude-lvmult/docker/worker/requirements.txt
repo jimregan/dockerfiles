@@ -30,3 +30,4 @@ tqdm
 openai                 # client for the local vLLM server
 pytest
 lhotse                 # test-only: check manifests load
+cmudict>=1.1.3

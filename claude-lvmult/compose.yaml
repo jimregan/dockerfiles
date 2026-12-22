@@ -122,9 +122,31 @@ services:
       - hf-cache:/cache/hf
     networks: [egress]
 
+  # chapter review editor (profile: review): bound to localhost on the host only, so it is
+  # reached through an ssh tunnel, never exposed:
+  #   docker compose --profile review up -d review
+  #   (laptop) ssh -N -L 8765:localhost:8765 <host>   then open http://localhost:8765/
+  review:
+    profiles: [review]
+    image: librivox-mult-worker:latest
+    pull_policy: never
+    entrypoint: ["/opt/venv/bin/python", "-m", "librivox_mult.review_server", "--host", "0.0.0.0", "--port", "8765"]
+    user: "${UID:-1000}:${GID:-1000}"
+    environment:
+      PYTHONPATH: /work/src
+      OUT_DIR: /out
+    volumes:
+      - ${WORK_DIR:-.}:/work:ro
+      - ${OUT_DIR}:/out
+    ports:
+      - "127.0.0.1:${REVIEW_PORT:-8765}:8765"
+    networks: [review]
+    restart: unless-stopped
+
 networks:
   backend:
     internal: true        # no route to the internet
+  review: {}              # port publishing needs a non-internal network; nothing else is on it
   egress: {}
 
 volumes:
